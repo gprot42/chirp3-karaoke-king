@@ -9,7 +9,6 @@ develop-eggs/
 dist/
 downloads/
 eggs/
-.eggs/
 lib/
 lib64/
 parts/
@@ -33,22 +32,18 @@ uv.lock
 .python-version
 
 # Karaoke maker specific
-songs-tobeprocessed/
 output/
 
 # Application data
 songs.json
 leaderboard.json
 songs-karaoke/
-outcome/
-outcome_test/
 
 # IDE
 .vscode/
 .idea/
 *.swp
 *.swo
-*~
 
 # OS
 .DS_Store
@@ -64,6 +59,12 @@ Thumbs.db
 *.temp
 *.bak
 *.orig
+*~
 
 # Log files
 *.log
+
+# Music files
+*.flac
+*.mp3
+*.wav

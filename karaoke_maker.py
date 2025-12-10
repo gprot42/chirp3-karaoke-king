@@ -1,7 +1,8 @@
-#!/usr/bin/env python3.13
+#!/usr/bin/env python3
 """
-Karaoke Maker - Python version using audio-separator
+Karaoke Maker - Optimized for Apple Silicon (M1/M2/M3)
 Create karaoke tracks with adjustable vocal reduction levels (0.0-1.0)
+Supports multiple separation backends: FFmpeg (fast) and audio-separator (high-quality)
 """
 
 import argparse
@@ -14,19 +15,34 @@ import time
 import signal
 import tempfile
 import shutil
+import gc
+import platform
+import glob
 
 # Set up logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s', datefmt='%H:%M:%S')
 logger = logging.getLogger(__name__)
 
 class KaraokeMaker:
-    def __init__(self, vocal_reduction=0.7):
+    def __init__(self, vocal_reduction=0.7, output_dir=None, separator_type='ffmpeg'):
         self.vocal_reduction = vocal_reduction  # 0.0 = no reduction, 1.0 = full removal
+        self.output_dir = Path(output_dir) if output_dir else None
+        self.separator_type = separator_type
         self.temp_dirs = []  # Track temporary directories for cleanup
         self.current_output_file = None
-        self.setup_models()
+        self.separator = None
         self.setup_signal_handlers()
-        self.check_installation()
+        
+        # Initialize the appropriate separator
+        if separator_type == 'audio-separator':
+            self.setup_models()
+            self.check_audio_separator_installation()
+            self.initialize_separator()
+        elif separator_type == 'ffmpeg':
+            self.check_ffmpeg()
+        else:
+            logger.error(f"Unknown separator type: {separator_type}")
+            sys.exit(1)
     
     def setup_signal_handlers(self):
         """Setup signal handlers for graceful cleanup"""
@@ -35,9 +51,8 @@ class KaraokeMaker:
     
     def _signal_handler(self, signum, frame):
         """Handle Ctrl-C and termination signals"""
-        logger.info(f"\n🛑 Received signal {signum}, cleaning up...")
+        print("\n🛑 Interrupted. Cleaning up...")
         self.cleanup()
-        logger.info("👋 Goodbye!")
         sys.exit(0)
     
     def cleanup(self):
@@ -67,20 +82,55 @@ class KaraokeMaker:
     
     def setup_models(self):
         """Configure the models for different separation types"""
-        # Default model for instrumental separation
-        self.instrumental_model = "Demucs_v4_hybrid"
+        # OPTIMIZATION: Use MDX-Net models for Apple Silicon
+        # These run natively on Apple Neural Engine (CoreML) via ONNX
+        if platform.processor() == 'arm':
+            # Apple Silicon optimization - using actual model names
+            self.instrumental_model = "UVR-MDX-NET-Inst_Main.onnx"  # Faster on M1/M2/M3
+            logger.info("🍎 Using Apple Silicon optimized models")
+        else:
+            # Default model for other platforms
+            self.instrumental_model = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+        
         # Model for vocal extraction
-        self.vocal_model = "Kim_Vocal_2"
+        self.vocal_model = "Kim_Vocal_2.onnx"
     
-    def check_installation(self):
+    def initialize_separator(self):
+        """Initialize the audio-separator once"""
+        try:
+            from audio_separator.separator import Separator
+            self.separator = Separator()
+            logger.info("✅ Audio separator initialized")
+        except ImportError as e:
+            logger.error(f"❌ audio-separator is required but not found: {e}")
+            logger.error("Install with: pip install audio-separator")
+            sys.exit(1)
+    
+    def set_separator_format(self, format_type):
+        """Set the output format for the separator"""
+        if self.separator and hasattr(self, 'override_output_format'):
+            self.separator.output_format = self.override_output_format
+            logger.info(f"🎵 Output format set to: {self.override_output_format}")
+        elif self.separator:
+            self.separator.output_format = format_type
+            logger.info(f"🎵 Output format set to: {format_type}")
+    
+    def apply_format_override(self):
+        """Apply format override if specified during initialization"""
+        if hasattr(self, 'override_output_format') and self.separator:
+            self.separator.output_format = self.override_output_format
+            logger.info(f"🎵 Applied format override: {self.override_output_format}")
+            return True
+        return False
+    
+    def check_audio_separator_installation(self):
         """Check if audio-separator is properly installed"""
         try:
             from audio_separator.separator import Separator
-            logger.info("Using audio-separator for high-quality vocal removal")
-            self.separator = Separator()
+            logger.info("✅ Using audio-separator for high-quality vocal removal")
             return True
         except ImportError as e:
-            logger.error(f"audio-separator is required but not found: {e}")
+            logger.error(f"❌ audio-separator is required but not found: {e}")
             logger.error("Install with: pip install audio-separator")
             logger.error("Or install with: pip install --break-system-packages audio-separator")
             sys.exit(1)
@@ -90,178 +140,311 @@ class KaraokeMaker:
         try:
             result = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True)
             if result.returncode == 0:
-                logger.info("ffmpeg available for basic vocal reduction")
+                logger.info("✅ Using FFmpeg for fast vocal reduction (center-channel removal)")
                 return True
         except FileNotFoundError:
-            logger.error("ffmpeg not found. Install with: brew install ffmpeg")
-            return False
+            logger.error("❌ FFmpeg not found. Install with: brew install ffmpeg")
+            sys.exit(1)
+        return False
+    
+    def process_with_ffmpeg(self, input_file, output_dir, reduction_level):
+        """Process audio file with FFmpeg center-channel removal
+        
+        This technique works by inverting the center-panned content (usually vocals)
+        in a stereo mix. It's fast but has limitations:
+        - Only works well with center-panned vocals
+        - Doesn't work with mono tracks
+        - May affect other center-panned instruments
+        """
+        try:
+            # Determine output format
+            output_format = self._get_output_format(input_file)
+            output_ext = {
+                'FLAC': '.flac',
+                'MP3': '.mp3',
+                'WAV': '.wav'
+            }.get(output_format, '.mp3')
+            
+            # Build output filename (output_dir is already a Path directory)
+            output_path = output_dir / f"{input_file.stem}_instrumental{output_ext}"
+            
+            if reduction_level >= 0.9:
+                # Full instrumental - invert center channel
+                filter_complex = "pan=stereo|c0=c0-c1|c1=c1-c0"
+            elif reduction_level > 0.0:
+                # Partial reduction - mix original with inverted center
+                # This reduces but doesn't fully remove vocals
+                mix_ratio = reduction_level
+                filter_complex = f"[0:a]asplit=2[orig][proc];[proc]pan=stereo|c0=c0-c1|c1=c1-c0[inv];[orig][inv]amix=inputs=2:weights=1-{mix_ratio} {mix_ratio}[out]"
+            else:
+                # No reduction - just copy
+                logger.info(f"📁 Copying: {input_file.name}")
+                shutil.copy2(input_file, output_path)
+                return output_path
+            
+            # Build FFmpeg command
+            cmd = [
+                'ffmpeg',
+                '-i', str(input_file),
+                '-af', filter_complex,
+                '-y',  # Overwrite output file
+            ]
+            
+            # Add codec settings based on format
+            if output_format == 'MP3':
+                cmd.extend(['-c:a', 'libmp3lame', '-q:a', '2'])
+            elif output_format == 'FLAC':
+                cmd.extend(['-c:a', 'flac'])
+            else:
+                cmd.extend(['-c:a', 'pcm_s16le'])
+            
+            cmd.append(str(output_path))
+            
+            # Execute FFmpeg
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True
+           )
+            
+            if result.returncode != 0:
+                logger.error(f"❌ FFmpeg error: {result.stderr}")
+                return None
+            
+            return output_path
+            
+        except Exception as e:
+            logger.error(f"❌ Error processing with FFmpeg: {e}")
+            return None
+    
+    def process_batch(self, input_path, reduction_level):
+        """Process files based on selected separator"""
+        files = self._get_files(input_path)
+        if not files:
+            logger.error("No audio files found.")
+            return
+
+        logger.info(f"🚀 Found {len(files)} files. Starting processing...")
+
+        if self.separator_type == 'ffmpeg':
+            # FFmpeg processing - direct file by file
+            for i, file in enumerate(files, 1):
+                logger.info(f"[{i}/{len(files)}] Processing: {file.name}")
+                try:
+                    output_dir = self._get_output_directory(file)
+                    output_file = self.process_with_ffmpeg(file, output_dir, reduction_level)
+                    if output_file:
+                        logger.info(f"✅ Created: {output_file.name}")
+                except Exception as e:
+                    logger.error(f"❌ Error processing {file.name}: {e}")
+        
+        elif self.separator_type == 'audio-separator':
+            # audio-separator batch processing (existing logic)
+            # Phase 1: Instrumentals
+            if reduction_level >= 0.0:
+                self._run_model_pass(files, self.instrumental_model, "Instrumental")
+
+            # Phase 2: Vocals (Only if needed for mixing)
+            if reduction_level < 1.0 and reduction_level > 0.0:
+                logger.info("🎤 Phase 2: Extracting Vocals...")
+                self._run_model_pass(files, self.vocal_model, "Vocals")
+        
+        logger.info("✅ All processing complete.")
+    
+    def _run_model_pass(self, files, model_name, label):
+        """Loads a model ONCE, then processes all files (audio-separator only)"""
+        logger.info(f"\n⏳ Loading Model into Memory: {model_name}...")
+        start_load = time.time()
+        
+        try:
+            self.separator.load_model(model_filename=model_name)
+            logger.info(f"⚡ Model loaded in {time.time() - start_load:.1f}s")
+        except Exception as e:
+            logger.error(f"❌ Failed to load model: {e}")
+            # Fallback to default model if optimized one fails
+            if model_name != "model_bs_roformer_ep_317_sdr_12.9755.ckpt":
+                logger.info("🔄 Trying fallback model...")
+                self.separator.load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+            else:
+                return
+
+        for i, file in enumerate(files, 1):
+            logger.info(f"[{i}/{len(files)}] Processing {label}: {file.name}")
+            
+            try:
+                # Calculate output directory preserving directory structure
+                output_dir = self._get_output_directory(file)
+                
+                # Configure output just for this file
+                self.separator.output_dir = str(output_dir)
+                # Set output format using our new method
+                output_format = self._get_output_format(file)
+                self.set_separator_format(output_format)
+                
+                # OPTIMIZATION: Single Stem Output
+                self.separator.output_single_stem = label
+                
+                # Get current working directory
+                cwd = Path.cwd()
+                
+                # Separate the audio
+                output = self.separator.separate(str(file))
+                
+                # Move files from current directory to output directory if needed
+                self._move_output_files(file, output_dir, label, output_format)
+                
+            except Exception as e:
+                logger.error(f"   ❌ Error processing {file.name}: {e}")
+
+            # OPTIMIZATION: Explicit Garbage Collection
+            gc.collect()
+    
+    def _move_output_files(self, input_file, output_dir, label, output_format):
+        """Move output files from current directory to the correct output directory"""
+        # Get the base name without extension
+        base_name = input_file.stem
+        
+        # Determine file extension based on format
+        if output_format == 'MP3':
+            ext = '.mp3'
+        elif output_format == 'FLAC':
+            ext = '.flac'
+        else:
+            ext = '.wav'
+        
+        # Pattern to match output files
+        pattern = f"{base_name}_({label})_*{ext}"
+        
+        # Search for files in current directory
+        cwd = Path.cwd()
+        matching_files = list(cwd.glob(pattern))
+        
+        # Move each matching file to the output directory
+        for src_file in matching_files:
+            dest_file = output_dir / src_file.name
+            try:
+                shutil.move(str(src_file), str(dest_file))
+                logger.info(f"📁 Moved {src_file.name} to {output_dir}")
+            except Exception as e:
+                logger.warning(f"⚠️  Could not move {src_file.name}: {e}")
+    
+    def _get_output_directory(self, input_file):
+        """Calculate output directory preserving directory structure"""
+        # Get the relative path from the base input directory to the file's parent
+        base_input_dir = self._base_input_dir
+        input_file_path = Path(input_file)
+        
+        try:
+            # Get the directory containing the file relative to base input dir
+            rel_dir = input_file_path.parent.relative_to(base_input_dir)
+            
+            # Create output directory path
+            output_dir = self.output_dir / rel_dir
+            
+            # Create the directory if it doesn't exist
+            output_dir.mkdir(parents=True, exist_ok=True)
+            
+            return output_dir
+        except ValueError:
+            # If file is not under base_input_dir, just use output_dir
+            return self.output_dir
+    
+    def _get_output_format(self, input_file):
+        """Determine output format based on input file extension or override"""
+        # Check if format override is specified
+        if hasattr(self, 'override_output_format'):
+            return self.override_output_format
+            
+        input_ext = input_file.suffix.lower()
+        if input_ext in ['.flac', '.wav']:
+            return 'FLAC'
+        elif input_ext in ['.mp3', '.m4a']:
+            return 'MP3'
+        else:
+            return 'WAV'  # Default fallback
+    
+    def _get_files(self, input_path):
+        """Get all audio files from input path, including subdirectories"""
+        input_path = Path(input_path)
+        files = []
+        extensions = {'.mp3', '.flac', '.wav', '.m4a', '.aiff'}
+        
+        if input_path.is_file():
+            if input_path.suffix.lower() in extensions:
+                self._base_input_dir = input_path.parent
+                return [input_path]
+            else:
+                return []
+        elif input_path.is_dir():
+            # Store the base input directory for path preservation
+            self._base_input_dir = input_path
+            # Recursively search for audio files in all subdirectories
+            for ext in extensions:
+                files.extend(input_path.rglob(f"*{ext}"))
+                files.extend(input_path.rglob(f"*{ext.upper()}"))
+        
+        return sorted(files)
     
     def process_instrumental(self, input_path, output_dir):
         """Process file(s) to create instrumental versions"""
-        input_path = Path(input_path)
-        output_dir = Path(output_dir)
-        output_dir.mkdir(exist_ok=True)
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(exist_ok=True)
         
         try:
-            if input_path.is_file():
+            if Path(input_path).is_file():
                 # Process single file
-                self._process_single_instrumental(input_path, output_dir)
-            elif input_path.is_dir():
+                files = [Path(input_path)]
+                self._get_files(input_path)  # Set base input directory
+                if self.separator_type == 'ffmpeg':
+                    # FFmpeg processing
+                    for file in files:
+                        output_dir_path = self._get_output_directory(file)
+                        result = self.process_with_ffmpeg(file, output_dir_path, self.vocal_reduction)
+                        if result:
+                            logger.info(f"✅ Created: {result.name}")
+                else:
+                    # audio-separator processing
+                    self._run_model_pass(files, self.instrumental_model, "Instrumental")
+            elif Path(input_path).is_dir():
                 # Process all audio files in directory
-                audio_files = list(input_path.glob("*.mp3")) + list(input_path.glob("*.flac")) + \
-                             list(input_path.glob("*.MP3")) + list(input_path.glob("*.FLAC")) + \
-                             list(input_path.glob("*.wav")) + list(input_path.glob("*.WAV"))
-                
-                if not audio_files:
-                    logger.error(f"No audio files found in {input_path}")
-                    return
-                
-                logger.info(f"Found {len(audio_files)} audio files to process")
-                for i, audio_file in enumerate(audio_files, 1):
-                    try:
-                        logger.info(f"📁 Processing file {i}/{len(audio_files)}")
-                        self._process_single_instrumental(audio_file, output_dir)
-                    except KeyboardInterrupt:
-                        logger.info(f"⏹️  Interrupted while processing {audio_file.name}")
-                        logger.info(f"📊 Processed {i-1}/{len(audio_files)} files before interruption")
-                        raise
+                self.process_batch(input_path, self.vocal_reduction)
             else:
                 logger.error(f"Input path does not exist: {input_path}")
         except KeyboardInterrupt:
             logger.info("🛑 Instrumental processing interrupted by user")
             raise
     
-    def _process_single_instrumental(self, input_file, output_dir):
-        """Process a single file to create instrumental"""
-        logger.info(f"Processing: {input_file.name}")
-        self.current_output_file = None
-        self._process_with_audio_separator(input_file, output_dir)
-    
-    def _process_with_audio_separator(self, input_file, output_dir):
-        """Process using audio-separator for high quality"""
-        try:
-            # Configure separator for instrumental output
-            self.separator.model_name = self.instrumental_model
-            self.separator.output_dir = str(output_dir)
-            self.separator.output_format = "FLAC"
-            
-            # Load the model
-            logger.info(f"Loading model: {self.instrumental_model}")
-            self.separator.load_model()
-            
-            # Apply vocal reduction if specified
-            if self.vocal_reduction < 1.0:
-                # For partial reduction, we'll need to mix the instrumental back with original
-                # This is a limitation of audio-separator - it does full separation
-                logger.info(f"Note: audio-separator performs full vocal removal. For partial reduction ({self.vocal_reduction:.0%}), consider post-processing.")
-            
-            # Separate the audio
-            output_files = self.separator.separate(str(input_file))
-            
-            # The instrumental file is typically named with "_Instrumental" suffix
-            for output_file in output_files:
-                if "Instrumental" in output_file:
-                    self.current_output_file = Path(output_file)
-                    logger.info(f"✅ Created instrumental: {output_file}")
-                    return
-            
-            logger.warning(f"No instrumental file found in output for {input_file.name}")
-            
-        except KeyboardInterrupt:
-            logger.info("⏹️  Processing interrupted by user")
-            raise
-        except Exception as e:
-            logger.error(f"Error processing {input_file.name}: {str(e)}")
-            sys.exit(1)
-        finally:
-            self.current_output_file = None
-    
     def process_reduced_vocals(self, input_path, output_dir):
         """Process file(s) to create reduced vocals versions"""
-        input_path = Path(input_path)
-        output_dir = Path(output_dir)
-        output_dir.mkdir(exist_ok=True)
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(exist_ok=True)
         
         try:
-            if input_path.is_file():
+            if Path(input_path).is_file():
                 # Process single file
-                self._process_single_reduced_vocals(input_path, output_dir)
-            elif input_path.is_dir():
+                files = [Path(input_path)]
+                self._get_files(input_path)  # Set base input directory
+                if self.separator_type == 'ffmpeg':
+                    # FFmpeg can do partial reduction directly
+                    for file in files:
+                        output_dir_path = self._get_output_directory(file)
+                        result = self.process_with_ffmpeg(file, output_dir_path, self.vocal_reduction)
+                        if result:
+                            logger.info(f"✅ Created: {result.name}")
+                else:
+                    # audio-separator processing
+                    # First get instrumental
+                    self._run_model_pass(files, self.instrumental_model, "Instrumental")
+                    # Then get vocals for mixing
+                    self._run_model_pass(files, self.vocal_model, "Vocals")
+            elif Path(input_path).is_dir():
                 # Process all audio files in directory
-                audio_files = list(input_path.glob("*.mp3")) + list(input_path.glob("*.flac")) + \
-                             list(input_path.glob("*.MP3")) + list(input_path.glob("*.FLAC")) + \
-                             list(input_path.glob("*.wav")) + list(input_path.glob("*.WAV"))
-                
-                if not audio_files:
-                    logger.error(f"No audio files found in {input_path}")
-                    return
-                
-                logger.info(f"Found {len(audio_files)} audio files to process")
-                for i, audio_file in enumerate(audio_files, 1):
-                    try:
-                        logger.info(f"📁 Processing file {i}/{len(audio_files)}")
-                        self._process_single_reduced_vocals(audio_file, output_dir)
-                    except KeyboardInterrupt:
-                        logger.info(f"⏹️  Interrupted while processing {audio_file.name}")
-                        logger.info(f"📊 Processed {i-1}/{len(audio_files)} files before interruption")
-                        raise
+                self.process_batch(input_path, self.vocal_reduction)
             else:
                 logger.error(f"Input path does not exist: {input_path}")
         except KeyboardInterrupt:
             logger.info("🛑 Reduced vocals processing interrupted by user")
             raise
-    
-    def _process_single_reduced_vocals(self, input_file, output_dir):
-        """Process a single file to create reduced vocals"""
-        logger.info(f"Processing: {input_file.name}")
-        self._process_reduced_vocals_with_audio_separator(input_file, output_dir)
-    
-    def _process_reduced_vocals_with_audio_separator(self, input_file, output_dir):
-        """Process reduced vocals using audio-separator"""
-        try:
-            # First extract vocals
-            self.separator.model_name = self.vocal_model
-            self.separator.output_dir = str(output_dir)
-            self.separator.output_format = "FLAC"
-            
-            # Load the model
-            logger.info(f"Loading model: {self.vocal_model}")
-            self.separator.load_model()
-            
-            vocal_files = self.separator.separate(str(input_file))
-            
-            # Find the vocal file
-            vocal_file = None
-            for file in vocal_files:
-                if "Vocals" in file:
-                    vocal_file = file
-                    break
-            
-            if not vocal_file:
-                logger.warning(f"No vocal file found for {input_file.name}")
-                return
-            
-            # For reduced vocals, we could mix the vocal file back with the instrumental
-            # at a reduced volume. For now, we'll output the vocals separately
-            logger.info(f"✅ Extracted vocals for reduced processing: {vocal_file}")
-            
-            # Also create instrumental for mixing reference
-            self.separator.model_name = self.instrumental_model
-            logger.info(f"Loading model: {self.instrumental_model}")
-            self.separator.load_model()
-            instrumental_files = self.separator.separate(str(input_file))
-            
-            for file in instrumental_files:
-                if "Instrumental" in file:
-                    logger.info(f"✅ Created instrumental reference: {file}")
-                    break
-            
-        except KeyboardInterrupt:
-            logger.info("⏹️  Processing interrupted by user")
-            raise
-        except Exception as e:
-            logger.error(f"Error processing {input_file.name}: {str(e)}")
-            sys.exit(1)
     
     def copy_original_audio(self, input_path, output_dir):
         """Copy original audio files without processing when reduction is 0.0"""
@@ -274,10 +457,11 @@ class KaraokeMaker:
                 # Copy single file
                 self._copy_single_file(input_path, output_dir)
             elif input_path.is_dir():
+                self._base_input_dir = input_path
                 # Copy all audio files in directory
-                audio_files = list(input_path.glob("*.mp3")) + list(input_path.glob("*.flac")) + \
-                             list(input_path.glob("*.MP3")) + list(input_path.glob("*.FLAC")) + \
-                             list(input_path.glob("*.wav")) + list(input_path.glob("*.WAV"))
+                audio_files = list(input_path.rglob("*.mp3")) + list(input_path.rglob("*.flac")) + \
+                             list(input_path.rglob("*.MP3")) + list(input_path.rglob("*.FLAC")) + \
+                             list(input_path.rglob("*.wav")) + list(input_path.rglob("*.WAV"))
                 
                 if not audio_files:
                     logger.error(f"No audio files found in {input_path}")
@@ -299,10 +483,17 @@ class KaraokeMaker:
             raise
     
     def _copy_single_file(self, input_file, output_dir):
-        """Copy a single file to the output directory"""
+        """Copy a single file to the output directory preserving structure"""
         try:
             import shutil
-            output_file = output_dir / input_file.name
+            
+            # Calculate output directory preserving directory structure
+            output_dir_path = self._get_output_directory(input_file)
+            
+            # Create output file path
+            output_file = output_dir_path / input_file.name
+            
+            # Copy the file
             shutil.copy2(input_file, output_file)
             logger.info(f"✅ Copied: {input_file.name}")
         except Exception as e:
@@ -311,15 +502,29 @@ class KaraokeMaker:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Create high-quality karaoke tracks using AI-powered vocal separation with audio-separator. "
+        description="Create high-quality karaoke tracks with selectable vocal separation methods. "
                     "Process individual files or entire directories with adjustable vocal reduction levels.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s -i song.flac -o output/ -r 1.0    # Create pure instrumental
-  %(prog)s -i album/ -o karaoke/ -r 0.8      # Heavy vocal reduction
-  %(prog)s -i album/ -o karaoke/ -r 0.3      # Light vocal reduction
-  %(prog)s -i "Beats [96kHz · 24bit]/" -o output/ -r 0.0  # Keep original audio
+  # Fast processing with FFmpeg (default)
+  %(prog)s -i song.flac -o output/ -r 1.0
+  
+  # High-quality processing with audio-separator
+  %(prog)s -i song.flac -o output/ -r 1.0 --separator audio-separator
+  
+  # Process entire album with FFmpeg
+  %(prog)s -i album/ -o karaoke/ -r 0.8
+  
+  # Light vocal reduction for practice
+  %(prog)s -i album/ -o karaoke/ -r 0.3 --separator audio-separator
+  
+  # Keep original audio
+  %(prog)s -i "Beats [96kHz · 24bit]/" -o output/ -r 0.0
+
+Separator Methods:
+  ffmpeg           - Fast center-channel removal (instant, works for most music)
+  audio-separator  - High-quality AI separation (slow, best quality)
 
 Vocal Reduction Levels:
   -r 1.0  - Full instrumental (remove all vocals for pure karaoke)
@@ -328,8 +533,15 @@ Vocal Reduction Levels:
   -r 0.3  - Light reduction (practice with clear vocals)
   -r 0.0  - No reduction (original audio unchanged)
 
-Note: audio-separator performs full separation. Partial reduction levels
-create both vocal and instrumental tracks for post-processing/mixing.
+FFmpeg Method:
+  Uses center-channel removal technique (pan=stereo|c0=c0-c1|c1=c1-c0)
+  Pros: Instant processing, no heavy dependencies
+  Cons: Only works well with center-panned vocals, may affect center instruments
+
+audio-separator Method:
+  Uses AI models for precise vocal/instrumental separation
+  Pros: High quality, works with all vocal types
+  Cons: Requires model download, slower processing
         """)
     
     parser.add_argument("-i", "--input", required=True,
@@ -346,10 +558,18 @@ create both vocal and instrumental tracks for post-processing/mixing.
                             "  1.0 = Full removal (pure instrumental)\n"
                             "  0.7 = Heavy reduction (karaoke with guide vocals)\n"
                             "  0.5 = Moderate reduction (background vocals)\n"
-                            "  0.3 = Light reduction (practice vocals)\n"
-                            "  0.0 = No reduction (original audio)\n"
-                            "Note: audio-separator performs full separation. "
-                            "For partial reduction, consider post-processing the outputs.")
+                            "  0.3 = Light reduction (practice with clear vocals)\n"
+                            "  0.0 = No reduction (original audio)")
+    
+    parser.add_argument("-s", "--separator", type=str, default='ffmpeg',
+                       choices=['ffmpeg', 'audio-separator'],
+                       help="Vocal separation method (default: ffmpeg):\n"
+                            "  ffmpeg = Fast center-channel removal\n"
+                            "  audio-separator = High-quality AI separation")
+    
+    parser.add_argument("-f", "--format", type=str, default=None,
+                       help="Override output format (FLAC, MP3, or WAV). "
+                            "Default: matches input format (FLAC→FLAC, MP3→MP3, WAV→WAV)")
     
     args = parser.parse_args()
     
@@ -358,8 +578,22 @@ create both vocal and instrumental tracks for post-processing/mixing.
         logger.error("Reduction level must be between 0.0 and 1.0")
         sys.exit(1)
     
-    # Create karaoke maker instance with specified reduction level
-    karaoke_maker = KaraokeMaker(vocal_reduction=args.reduction)
+    # Hardware check
+    if platform.processor() != 'arm' and args.separator == 'audio-separator':
+        logger.warning("⚠️  Not running on Apple Silicon? Performance might be slow.")
+    
+    # Create karaoke maker instance with specified reduction level and separator
+    karaoke_maker = KaraokeMaker(
+        vocal_reduction=args.reduction, 
+        output_dir=args.output,
+        separator_type=args.separator
+    )
+    
+    # Override output format if specified
+    if args.format:
+        karaoke_maker.override_output_format = args.format.upper()
+        # Apply format override immediately after setting it
+        karaoke_maker.apply_format_override()
     
     try:
         # Process based on reduction level

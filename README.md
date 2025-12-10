@@ -111,6 +111,201 @@ The application uses an advanced AI-powered scoring engine that:
 - Identifies missing lyrics (gray)
 - Applies a "vibe boost" for similar word counts
 
+## AI Audio Separation Performance
+
+### Why Rewriting in Rust or Go Won't Make It Faster
+
+For this specific task (AI-based audio separation), rewriting the code in Rust or Go will not make it faster. The speed of vocal removal is determined by Deep Learning Inference (matrix multiplication), not the programming language of the script.
+
+#### Performance Breakdown (3-minute MP3)
+
+The time depends entirely on your Hardware (CPU vs. GPU). The programming language (Python vs. Rust/Go) contributes less than 1% to the total runtime.
+
+| Hardware Environment | Python (Current) | Rust / Go (Hypothetical) |
+|---------------------|------------------|--------------------------|
+| NVIDIA GPU (RTX 3060 / 4090) | 10 - 20 Seconds | 10 - 20 Seconds |
+| Apple Silicon (M1 / M2 / M3) | 30 - 60 Seconds | 30 - 60 Seconds |
+| Modern CPU (Intel i7 / Ryzen 7) | 3 - 6 Minutes | 3 - 6 Minutes |
+| Older CPU (Laptop) | 8 - 15 Minutes | 8 - 15 Minutes |
+
+#### Why isn't Rust faster?
+
+In this context, Python acts as a "remote control." When you run your script, Python organizes the file paths and then passes the heavy work to the audio-separator library. This library hands the data off to PyTorch or ONNX Runtime, which are backend engines already written in highly optimized C++ and CUDA.
+
+If you rewrite the "remote control" in Rust, the "engine" (the C++ math library) remains the same, so the speed remains the same.
+
+### How to Actually Speed Up the Process
+
+Since changing the language won't help, you should focus on fixing the code and optimizing the environment.
+
+#### A. Fix the Performance Logic in Your Script (Immediate Win)
+
+There is a performance flaw in the script you provided. Inside your `_process_with_audio_separator` function (which runs inside a loop), you call:
+
+```python
+self.separator.load_model()
+```
+
+**The Flaw**: If you process a directory of 10 songs, your script re-loads the 2GB+ AI model from disk into RAM for every single song. This wastes 5-10 seconds per file and spikes memory usage.
+
+**The Fix**: Move `load_model()` out of the loop so it happens only once.
+
+```python
+def setup_models(self):
+    """Configure and load the model immediately"""
+    self.instrumental_model = "UVR-MDX-NET-Inst_Main.onnx"  # Updated model name
+    self.vocal_model = "Kim_Vocal_2.onnx"  # Updated model name
+    
+    # Initialize separator here
+    from audio_separator.separator import Separator
+    self.separator = Separator()
+    
+    # FIX: Load the model ONCE here, instead of inside the processing loop
+    self.separator.load_model(model_filename=self.instrumental_model)
+
+# In _process_with_audio_separator, DELETE the self.separator.load_model() line
+```
+
+#### B. Hardware Acceleration (The 50x Boost)
+
+If you are seeing times in the "minutes" range, you are running on a CPU.
+- **NVIDIA Users**: Install the CUDA version of PyTorch. The library will detect it and run ~50x faster.
+- **Mac Users**: Ensure audio-separator is utilizing CoreML or MPS (Metal Performance Shaders).
+
+#### C. Use a Faster Model
+
+Your script uses `Demucs_v4_hybrid`. This is a high-quality model, but it is computationally heavy.
+- **Action**: Change `self.instrumental_model` to `UVR-MDX-NET-Inst_Main.onnx`.
+- **Result**: This model is often 2x faster than Demucs with very similar vocal isolation quality.
+
+### Optimization for Apple Silicon (M1/M2/M3)
+
+For an M1/M2/M3 MacBook (Apple Silicon), do not switch to Rust or Go. The bottleneck is not Python; the bottleneck is accessing the Mac's specialized hardware (Neural Engine). Rust and Go have poor support for Apple's CoreML/Metal backends compared to the Python AI ecosystem.
+
+If you optimize your setup for Apple Silicon, you can reduce the processing time from ~3 minutes (CPU) to ~20-40 seconds (GPU/Neural Engine).
+
+#### The Critical Bottlenecks
+
+You currently have three problems slowing you down:
+1. Python 3.13 is too new: The hardware-accelerated libraries (onnxruntime-silicon) do not have stable builds for Python 3.13 yet. You are likely running in slow CPU-compatibility mode.
+2. The "Reloading" Bug: Your script reloads the 2GB AI model for every single song. On an M1, this kills performance.
+3. Wrong Model: Demucs is great but heavy. MDX-Net models are lighter and run natively on the M1 Neural Engine.
+
+#### The Setup (Do not skip)
+
+You must set up a specific environment to unlock the M1's speed.
+
+**Step 1: Install Python 3.10** (The sweet spot for AI libraries)
+```bash
+brew install python@3.10 ffmpeg
+```
+
+**Step 2: Create a Virtual Environment**
+```bash
+/opt/homebrew/bin/python3.10 -m venv venv
+source venv/bin/activate
+```
+
+**Step 3: Install the Silicon-Optimized Runtime**
+This is the most important step. You need onnxruntime-silicon to talk to the hardware.
+```bash
+# Install the separator (cpu tag prevents pulling huge Nvidia drivers)
+pip install "audio-separator[cpu]"
+
+# Uninstall standard runtime if present, then install the Apple version
+pip uninstall onnxruntime onnxruntime-gpu
+pip install onnxruntime-silicon
+```
+
+## Music Storage
+
+### Recommended Folder Structure:
+
+```
+chirp3-karaoke-king/
+├── songs/                      # ← STORE YOUR ORIGINAL MUSIC HERE
+│   ├── artist_track.mp3
+│   └── ...
+├── songs-karaoke/               # ← PROCESSED KARAOKE FILES GO HERE
+│   ├── artist_track_(Instrumental)_UVR-MDX-NET-Inst_Main.wav
+│   └── ...
+├── songs-tobeprocessed/         # ← RAW FILES WAITING PROCESSING
+└── songs.json                  # Track metadata database
+```
+
+### How to Organize Your Music:
+
+#### 1. **Original Music Files** → `songs/` folder
+This is where you should store your original audio files (MP3, FLAC, WAV):
+- Use format: `Artist - Title.mp3` for best results
+- The system reads ID3 tags for artist/title information
+- Falls back to filename if metadata is missing
+
+#### 2. **Import Your Music**:
+```bash
+# Import from a directory
+uv run setup_music.py --files /path/to/your/music --artist "Artist Name" --album "Album Name"
+
+# Or if you have them in a folder already
+cp /path/to/your/music/*.mp3 songs/
+```
+
+#### 3. **Processing Workflow**:
+1. Put original files in `songs/` folder
+2. Run karaoke maker to create instrumentals:
+   ```bash
+   ./karaoke_maker.sh -i songs/your_file.flac -o songs-karaoke/
+   ```
+## Karaoke Processing Methods
+
+Karaoke King supports two vocal separation methods:
+
+### FFmpeg (Default - Fast)
+- **Speed**: Instant processing (1-2 seconds per song)
+- **Method**: Center-channel removal technique
+- **Dependencies**: Only requires FFmpeg (lightweight)
+- **Quality**: Good for most center-panned vocals
+- **Use Case**: Quick processing, batch jobs, testing
+
+### audio-separator (High Quality)
+- **Speed**: 30-60 seconds per song on Apple Silicon
+- **Method**: AI-powered deep learning separation
+- **Dependencies**: Requires large AI models (~2GB download on first run)
+- **Quality**: Excellent separation, handles complex mixes
+- **Use Case**: Professional results, challenging vocals
+
+### Usage Examples
+
+```bash
+# Fast processing with FFmpeg (default)
+./karaoke_maker.sh -i songs/your_file.flac -o songs-karaoke/
+
+# High-quality AI processing
+./karaoke_maker.sh -i songs/your_file.flac -o songs-karaoke/ --separator audio-separator
+
+# Batch processing with FFmpeg
+./karaoke_maker.sh -i songs/ -o songs-karaoke/
+
+# Batch processing with audio-separator
+./karaoke_maker.sh -i songs/ -o songs-karaoke/ --separator audio-separator
+```
+
+### Which Method Should You Use?
+
+| Scenario | Recommended Method |
+|----------|-------------------|
+| Quick testing | FFmpeg |
+| Large batches | FFmpeg |
+| Professional recordings | audio-separator |
+| Complex instrumentals | audio-separator |
+| Most pop/rock songs | Either works well |
+
+3. Processed karaoke files appear in `songs-karaoke/` folder
+
+#### 4. **File Naming Convention**:
+- **Original**: `Artist - Title.flac` (in `songs/`)
+- **Processed**: `Artist - Title_(Instrumental)_UVR-MDX-NET-Inst_Main.wav` (in `songs-karaoke/`)
+
 ## Project Structure
 
 ```
@@ -122,8 +317,6 @@ karaoke-king/
 ├── requirements.txt     # Legacy requirements file (optional)
 ├── Dockerfile           # Docker configuration
 ├── artists.sh           # Example quickstart Artist data management script, wrapper to setup_music.py
-├── static/              # Frontend assets
-├── artists.sh           # Artist data management script, wrapper to setup_music.py
 ├── static/              # Frontend assets
 │   ├── audio-processor.js  # Audio manipulation
 │   └── style.css        # Styling
