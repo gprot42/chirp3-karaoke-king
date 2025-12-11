@@ -388,6 +388,7 @@ class KaraokeMaker:
                 shutil.move(str(src_file), str(dest_file))
                 logger.info(f"📁 Moved {src_file.name} to {output_dir}")
             except Exception as e:
+                logger.warning(f"⚠️  Could not move {src_file.name}: {e}")
         
         # Clean up unwanted files from vocal model runs
         # When extracting vocals, the vocal model sometimes creates instrumental files we don't want
@@ -402,7 +403,6 @@ class KaraokeMaker:
                     logger.info(f"🧹 Removed unwanted file: {unwanted.name}")
                 except Exception as e:
                     logger.warning(f"⚠️  Could not remove {unwanted.name}: {e}")
-                logger.warning(f"⚠️  Could not move {src_file.name}: {e}")
     
     def _get_output_directory(self, input_file):
         """Calculate output directory preserving directory structure"""
