@@ -9,6 +9,8 @@ import time
 import random
 import traceback
 import warnings
+from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Suppress Python version deprecation warnings from Google Cloud
 warnings.filterwarnings("ignore", category=FutureWarning, module="google.api_core._python_version_support")
@@ -39,6 +41,15 @@ except ImportError:
     GCP_AVAILABLE = False
     gcp_exceptions = None
     print("❌ Google Cloud libraries NOT found. (pip install google-cloud-speech)")
+
+# Check for pydub (audio processing)
+try:
+    from pydub import AudioSegment
+    PYDUB_AVAILABLE = True
+    print("✅ 'pydub' library loaded (Audio chunking enabled)")
+except ImportError:
+    PYDUB_AVAILABLE = False
+    print("⚠️  'pydub' NOT found. Long audio handling disabled. (pip install pydub)")
 
 from flask import Flask, render_template, request, jsonify, send_from_directory
 
@@ -79,6 +90,79 @@ def save_json(path, data):
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2)
 
+# --- AUDIO CHUNKING ---
+def chunk_audio(audio_bytes, chunk_duration_seconds=10):
+    """
+    Split audio into chunks that are smaller than the API limit (60 seconds).
+    Using 10-second chunks for better responsiveness and parallel processing.
+    Returns list of audio bytes chunks.
+    """
+    if not PYDUB_AVAILABLE:
+        print("⚠️  Cannot chunk audio - pydub not installed")
+        return [audio_bytes]
+    
+    try:
+        # Load audio from bytes
+        audio = AudioSegment.from_file(BytesIO(audio_bytes))
+        duration_ms = len(audio)
+        duration_seconds = duration_ms / 1000
+        
+        print(f"📏 Audio duration: {duration_seconds:.1f} seconds")
+        
+        # If audio is short enough, return as-is
+        if duration_seconds <= chunk_duration_seconds:
+            print(f"✓ Audio within {chunk_duration_seconds}s, no chunking needed")
+            return [audio_bytes]
+        
+        # Calculate number of chunks needed
+        chunk_duration_ms = chunk_duration_seconds * 1000
+        chunks = []
+        
+        for start_ms in range(0, duration_ms, chunk_duration_ms):
+            end_ms = min(start_ms + chunk_duration_ms, duration_ms)
+            chunk = audio[start_ms:end_ms]
+            
+            # Export chunk to bytes
+            buffer = BytesIO()
+            chunk.export(buffer, format="webm")
+            chunks.append(buffer.getvalue())
+            
+            print(f"  ✂️  Chunk {len(chunks)}: {start_ms/1000:.1f}s - {end_ms/1000:.1f}s ({(end_ms-start_ms)/1000:.1f}s)")
+        
+        print(f"✅ Split into {len(chunks)} chunks of ~{chunk_duration_seconds}s each")
+        return chunks
+        
+    except Exception as e:
+        print(f"❌ Error chunking audio: {e}")
+        traceback.print_exc()
+        return [audio_bytes]
+
+# --- PARALLEL CHUNK PROCESSING ---
+def process_chunk(chunk_idx, chunk_content, client, parent, config):
+    """Process a single audio chunk - designed for parallel execution"""
+    try:
+        request_obj = RecognizeRequest(
+            recognizer=f"{parent}/recognizers/_", 
+            config=config,
+            content=chunk_content,
+        )
+        
+        start_time = time.time()
+        response = client.recognize(request=request_obj)
+        elapsed = time.time() - start_time
+        
+        if not response.results:
+            print(f"   ⚠️  Chunk {chunk_idx + 1}: No results (empty) [{elapsed:.1f}s]")
+            return (chunk_idx, "")
+        else:
+            chunk_transcript = " ".join([r.alternatives[0].transcript for r in response.results if r.alternatives])
+            print(f"   ✅ Chunk {chunk_idx + 1}: '{chunk_transcript[:60]}...' [{elapsed:.1f}s]")
+            return (chunk_idx, chunk_transcript)
+            
+    except Exception as chunk_error:
+        print(f"   ❌ Chunk {chunk_idx + 1} failed: {chunk_error}")
+        return (chunk_idx, "")
+
 # --- SCORING ENGINE ---
 def normalize_text(text):
     t = text.lower()
@@ -95,8 +179,8 @@ def calculate_score_advanced(user_text, official_text):
     user_words = normalize_text(user_text)
     target_words = normalize_text(official_text)
     
-    print(f"🗣️  User Words ({len(user_words)}): {user_words}")
-    print(f"📄 Target Words ({len(target_words)}): {target_words[:10]}...") # Truncate for log
+    print(f"🗣️  User Words ({len(user_words)}): {user_words[:20]}...")
+    print(f"📄 Target Words ({len(target_words)}): {target_words[:10]}...")
 
     if not target_words: return 0, user_text
     
@@ -215,23 +299,42 @@ def transcribe():
             model="chirp_3", 
             features=RecognitionFeatures(enable_automatic_punctuation=True),
         )
-        request_obj = RecognizeRequest(
-            recognizer=f"{parent}/recognizers/_", 
-            config=config,
-            content=content,
-        )
-
-        print("⏳ Waiting for GCP response...")
-        response = client.recognize(request=request_obj)
         
-        # --- DEBUG RAW RESPONSE ---
-        if not response.results:
-            print("⚠️  GCP Response contained NO results (Empty Transcript)")
-            full_transcript = ""
-        else:
-            transcript_parts = [r.alternatives[0].transcript for r in response.results if r.alternatives]
-            full_transcript = " ".join(transcript_parts)
-            print(f"📝 FULL TRANSCRIPT: '{full_transcript}'")
+        # --- CHUNK AUDIO INTO 10-SECOND SEGMENTS ---
+        audio_chunks = chunk_audio(content, chunk_duration_seconds=10)
+        
+        # --- PROCESS ALL CHUNKS IN PARALLEL ---
+        print(f"\n⚡ Processing {len(audio_chunks)} chunks in PARALLEL...")
+        parallel_start = time.time()
+        
+        results = []
+        with ThreadPoolExecutor(max_workers=min(len(audio_chunks), 10)) as executor:
+            # Submit all chunks for processing simultaneously
+            future_to_chunk = {
+                executor.submit(process_chunk, idx, chunk, client, parent, config): idx 
+                for idx, chunk in enumerate(audio_chunks)
+            }
+            
+            # Collect results as they complete
+            for future in as_completed(future_to_chunk):
+                try:
+                    chunk_idx, transcript = future.result()
+                    results.append((chunk_idx, transcript))
+                except Exception as exc:
+                    chunk_idx = future_to_chunk[future]
+                    print(f'   ❌ Chunk {chunk_idx + 1} generated exception: {exc}')
+                    results.append((chunk_idx, ""))
+        
+        parallel_elapsed = time.time() - parallel_start
+        
+        # Sort results by chunk index to maintain temporal order
+        results.sort(key=lambda x: x[0])
+        all_transcripts = [transcript for _, transcript in results if transcript]
+        
+        # Combine all transcripts
+        full_transcript = " ".join(all_transcripts)
+        print(f"\n⚡ PARALLEL PROCESSING COMPLETE in {parallel_elapsed:.1f}s")
+        print(f"📝 COMBINED TRANSCRIPT ({len(all_transcripts)} chunks): '{full_transcript[:150]}...'")
         
         score = 0
         comparison = ""

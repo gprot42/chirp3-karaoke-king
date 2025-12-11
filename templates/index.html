@@ -187,14 +187,6 @@
                 </div>
             </div>
         </div>
-
-        <div class="mt-auto pb-2">
-            <div id="status" class="text-center text-[10px] font-bold text-blue-400 uppercase mb-2 tracking-wider">READY</div>
-            <div class="flex gap-2">
-                <button id="recordBtn" disabled class="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">🎤 SING</button>
-                <button id="stopBtn" disabled class="flex-1 py-3 bg-red-600 hover:bg-red-500 rounded font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">⏹ STOP</button>
-            </div>
-        </div>
     </div>
 
     <!-- RIGHT: LYRICS & OVERLAYS -->
@@ -286,6 +278,7 @@
         let currentScore = 0;
         let isSeeking = false;
         let isDragging = false;
+        let micGainNode = null;  // Store gain node for dynamic monitoring control
 
         // --- EARLY AUDIO PERMISSION REQUEST ---
         // Request audio permissions on page load
@@ -612,6 +605,15 @@
             updateProgressBar();
         };
 
+        // AUTO-STOP when song ends naturally during recording
+        audioPlayer.addEventListener('ended', () => {
+            console.log("🎵 Song ended naturally");
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                console.log("🛑 Auto-stopping recording because song ended");
+                document.getElementById('stopBtn').click();
+            }
+        });
+
         function runCountdown(callback) {
             let count = 3;
             countdownOverlay.classList.remove('hidden');
@@ -630,6 +632,14 @@
             }, 1000);
         }
 
+        // --- MONITOR MIC TOGGLE (Dynamic Control) ---
+        document.getElementById('monitorToggle').addEventListener('change', (e) => {
+            if (micGainNode) {
+                micGainNode.gain.value = e.target.checked ? 1 : 0;
+                console.log(`🎚️ Monitor Mic ${e.target.checked ? 'ENABLED' : 'DISABLED'}`);
+            }
+        });
+
         // --- RECORDING ---
         document.getElementById('recordBtn').addEventListener('click', async () => {
             initAudio();
@@ -639,11 +649,13 @@
                 try {
                     const stream = await navigator.mediaDevices.getUserMedia({audio: true});
                     
-                    // MONITORING
+                    // Create mic source
                     micSource = audioContext.createMediaStreamSource(stream);
-                    const gain = audioContext.createGain();
-                    gain.gain.value = document.getElementById('monitorToggle').checked ? 1 : 0;
-                    micSource.connect(gain).connect(audioContext.destination);
+                    
+                    // MONITORING (Store gain node for dynamic control)
+                    micGainNode = audioContext.createGain();
+                    micGainNode.gain.value = document.getElementById('monitorToggle').checked ? 1 : 0;
+                    micSource.connect(micGainNode).connect(audioContext.destination);
                     
                     // MIC VISUALIZER
                     if (!micAnalyser) {
@@ -654,7 +666,7 @@
                     }
                     micSource.connect(micAnalyser);
                     
-                    // RECORDING (FIXED)
+                    // RECORDING
                     mediaRecorder = new MediaRecorder(stream);
                     audioChunks = [];
                     mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
@@ -697,6 +709,8 @@
             }
             
             if(micSource) micSource.disconnect();
+            if(micGainNode) micGainNode = null;
+            
             document.getElementById('recordBtn').disabled = false;
             document.getElementById('stopBtn').disabled = true;
             statusDiv.innerText = "PROCESSING...";
@@ -704,15 +718,24 @@
 
         // --- SCORING ---
         async function submitRecording() {
-            if (audioChunks.length === 0) return;
+            console.log("🎯 submitRecording() called - audioChunks:", audioChunks.length);
+            if (audioChunks.length === 0) {
+                console.error("❌ No audio chunks to submit!");
+                return;
+            }
             const blob = new Blob(audioChunks, { type: 'audio/webm' });
+            console.log("📦 Audio blob size:", blob.size, "bytes");
+            
             const fd = new FormData();
             fd.append('audio_data', blob);
             fd.append('song_id', document.getElementById('songSelect').value);
 
+            console.log("📡 Sending /transcribe request...");
             try {
                 const res = await fetch('/transcribe', { method: 'POST', body: fd });
+                console.log("📥 Response status:", res.status);
                 const data = await res.json();
+                console.log("📊 Response data:", data);
                 
                 currentScore = data.score || 0;
                 const overlay = document.getElementById('scoreOverlay');
@@ -726,7 +749,10 @@
                 statusDiv.innerText = "DONE";
                 launchFireworks();
 
-            } catch(e) { statusDiv.innerText = "NETWORK ERROR"; console.error(e); }
+            } catch(e) { 
+                console.error("❌ Transcription error:", e);
+                statusDiv.innerText = "NETWORK ERROR"; 
+            }
         }
 
         async function saveScoreAndClose() {
