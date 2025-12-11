@@ -15,7 +15,7 @@ Karaoke King - An advanced karaoke application with real-time transcription and 
 - **Visual Countdown**: 3-2-1 countdown before recording starts
 - **Responsive Design**: Works seamlessly on desktops
 
-<img width="1179" height="673" alt="Screenshot 2025-11-14 at 19 59 58" src="https://github.com/user-attachments/assets/4f86f6c1-5a13-4492-a7fd-7b84fadd36d1" />
+<img width="1508" height="763" alt="Screenshot 2025-12-11 at 20 55 53" src="https://github.com/user-attachments/assets/6188911e-395b-4a78-8d64-16c86785df39" />
 
 ## Technologies Used
 
