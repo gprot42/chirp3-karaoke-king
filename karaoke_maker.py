@@ -388,6 +388,20 @@ class KaraokeMaker:
                 shutil.move(str(src_file), str(dest_file))
                 logger.info(f"📁 Moved {src_file.name} to {output_dir}")
             except Exception as e:
+        
+        # Clean up unwanted files from vocal model runs
+        # When extracting vocals, the vocal model sometimes creates instrumental files we don't want
+        if label == "Vocals" and self.extract_vocals:
+            # Look for and delete unwanted instrumental files from the vocal model
+            vocal_model_name = Path(self.vocal_model).stem  # Get "Kim_Vocal_2" from "Kim_Vocal_2.onnx"
+            unwanted_pattern = f"{base_name}_(Instrumental)_{vocal_model_name}*{ext}"
+            unwanted_files = list(output_dir.glob(unwanted_pattern))
+            for unwanted in unwanted_files:
+                try:
+                    unwanted.unlink()
+                    logger.info(f"🧹 Removed unwanted file: {unwanted.name}")
+                except Exception as e:
+                    logger.warning(f"⚠️  Could not remove {unwanted.name}: {e}")
                 logger.warning(f"⚠️  Could not move {src_file.name}: {e}")
     
     def _get_output_directory(self, input_file):
