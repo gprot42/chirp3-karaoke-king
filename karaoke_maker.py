@@ -24,10 +24,11 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s', date
 logger = logging.getLogger(__name__)
 
 class KaraokeMaker:
-    def __init__(self, vocal_reduction=0.7, output_dir=None, separator_type='ffmpeg'):
+    def __init__(self, vocal_reduction=0.7, output_dir=None, separator_type='ffmpeg', extract_vocals=False):
         self.vocal_reduction = vocal_reduction  # 0.0 = no reduction, 1.0 = full removal
         self.output_dir = Path(output_dir) if output_dir else None
         self.separator_type = separator_type
+        self.extract_vocals = extract_vocals  # Whether to save vocals to separate file
         self.temp_dirs = []  # Track temporary directories for cleanup
         self.current_output_file = None
         self.separator = None
@@ -147,6 +148,61 @@ class KaraokeMaker:
             sys.exit(1)
         return False
     
+    def extract_vocals_with_ffmpeg(self, input_file, output_dir):
+        """Extract vocals using FFmpeg by extracting center channel
+        
+        This extracts the center-panned content (usually vocals) from a stereo mix.
+        """
+        try:
+            # Determine output format
+            output_format = self._get_output_format(input_file)
+            output_ext = {
+                'FLAC': '.flac',
+                'MP3': '.mp3',
+                'WAV': '.wav'
+            }.get(output_format, '.mp3')
+            
+            # Build output filename for vocals
+            output_path = output_dir / f"{input_file.stem}_vocals{output_ext}"
+            
+            # Extract center channel (vocals)
+            filter_complex = "pan=stereo|c0=c0+c1|c1=c0+c1"
+            
+            # Build FFmpeg command
+            cmd = [
+                'ffmpeg',
+                '-i', str(input_file),
+                '-af', filter_complex,
+                '-y',  # Overwrite output file
+            ]
+            
+            # Add codec settings based on format
+            if output_format == 'MP3':
+                cmd.extend(['-c:a', 'libmp3lame', '-q:a', '2'])
+            elif output_format == 'FLAC':
+                cmd.extend(['-c:a', 'flac'])
+            else:
+                cmd.extend(['-c:a', 'pcm_s16le'])
+            
+            cmd.append(str(output_path))
+            
+            # Execute FFmpeg
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True
+            )
+            
+            if result.returncode != 0:
+                logger.error(f"❌ FFmpeg error: {result.stderr}")
+                return None
+            
+            return output_path
+            
+        except Exception as e:
+            logger.error(f"❌ Error extracting vocals with FFmpeg: {e}")
+            return None
+    
     def process_with_ffmpeg(self, input_file, output_dir, reduction_level):
         """Process audio file with FFmpeg center-channel removal
         
@@ -235,6 +291,12 @@ class KaraokeMaker:
                     output_file = self.process_with_ffmpeg(file, output_dir, reduction_level)
                     if output_file:
                         logger.info(f"✅ Created: {output_file.name}")
+                    
+                    # Extract vocals if requested
+                    if self.extract_vocals:
+                        vocals_file = self.extract_vocals_with_ffmpeg(file, output_dir)
+                        if vocals_file:
+                            logger.info(f"🎤 Created vocals: {vocals_file.name}")
                 except Exception as e:
                     logger.error(f"❌ Error processing {file.name}: {e}")
         
@@ -244,8 +306,8 @@ class KaraokeMaker:
             if reduction_level >= 0.0:
                 self._run_model_pass(files, self.instrumental_model, "Instrumental")
 
-            # Phase 2: Vocals (Only if needed for mixing)
-            if reduction_level < 1.0 and reduction_level > 0.0:
+            # Phase 2: Vocals (if needed for mixing OR if extract_vocals is enabled)
+            if (reduction_level < 1.0 and reduction_level > 0.0) or self.extract_vocals:
                 logger.info("🎤 Phase 2: Extracting Vocals...")
                 self._run_model_pass(files, self.vocal_model, "Vocals")
         
@@ -402,9 +464,18 @@ class KaraokeMaker:
                         result = self.process_with_ffmpeg(file, output_dir_path, self.vocal_reduction)
                         if result:
                             logger.info(f"✅ Created: {result.name}")
+                        
+                        # Extract vocals if requested
+                        if self.extract_vocals:
+                            vocals_result = self.extract_vocals_with_ffmpeg(file, output_dir_path)
+                            if vocals_result:
+                                logger.info(f"🎤 Created vocals: {vocals_result.name}")
                 else:
                     # audio-separator processing
                     self._run_model_pass(files, self.instrumental_model, "Instrumental")
+                    # Extract vocals if requested
+                    if self.extract_vocals:
+                        self._run_model_pass(files, self.vocal_model, "Vocals")
             elif Path(input_path).is_dir():
                 # Process all audio files in directory
                 self.process_batch(input_path, self.vocal_reduction)
@@ -431,11 +502,17 @@ class KaraokeMaker:
                         result = self.process_with_ffmpeg(file, output_dir_path, self.vocal_reduction)
                         if result:
                             logger.info(f"✅ Created: {result.name}")
+                        
+                        # Extract vocals if requested
+                        if self.extract_vocals:
+                            vocals_result = self.extract_vocals_with_ffmpeg(file, output_dir_path)
+                            if vocals_result:
+                                logger.info(f"🎤 Created vocals: {vocals_result.name}")
                 else:
                     # audio-separator processing
                     # First get instrumental
                     self._run_model_pass(files, self.instrumental_model, "Instrumental")
-                    # Then get vocals for mixing
+                    # Then get vocals (for mixing or if extract_vocals is enabled)
                     self._run_model_pass(files, self.vocal_model, "Vocals")
             elif Path(input_path).is_dir():
                 # Process all audio files in directory
@@ -513,6 +590,9 @@ Examples:
   # High-quality processing with audio-separator
   %(prog)s -i song.flac -o output/ -r 1.0 --separator audio-separator
   
+  # Extract vocals to separate file (optional)
+  %(prog)s -i song.flac -o output/ -r 1.0 --extract-vocals
+  
   # Process entire album with FFmpeg
   %(prog)s -i album/ -o karaoke/ -r 0.8
   
@@ -571,6 +651,10 @@ audio-separator Method:
                        help="Override output format (FLAC, MP3, or WAV). "
                             "Default: matches input format (FLAC→FLAC, MP3→MP3, WAV→WAV)")
     
+    parser.add_argument("--extract-vocals", action="store_true",
+                       help="Extract vocals to a separate file (not enabled by default). "
+                            "Creates a vocals file alongside the instrumental track.")
+    
     args = parser.parse_args()
     
     # Validate reduction level
@@ -582,11 +666,16 @@ audio-separator Method:
     if platform.processor() != 'arm' and args.separator == 'audio-separator':
         logger.warning("⚠️  Not running on Apple Silicon? Performance might be slow.")
     
+    # Log vocal extraction if enabled
+    if args.extract_vocals:
+        logger.info("🎤 Vocal extraction enabled - vocals will be saved to separate files")
+    
     # Create karaoke maker instance with specified reduction level and separator
     karaoke_maker = KaraokeMaker(
         vocal_reduction=args.reduction, 
         output_dir=args.output,
-        separator_type=args.separator
+        separator_type=args.separator,
+        extract_vocals=args.extract_vocals
     )
     
     # Override output format if specified
