@@ -288,6 +288,12 @@ Karaoke King supports two vocal separation methods:
 
 # Batch processing with audio-separator
 ./karaoke_maker.sh -i songs/ -o songs-karaoke/ --separator audio-separator
+
+# Extract vocals to separate files (optional)
+./karaoke_maker.sh -i songs/your_file.flac -o songs-karaoke/ --extract-vocals
+
+# High-quality separation with vocal extraction
+./karaoke_maker.sh -i songs/your_file.flac -o songs-karaoke/ --separator audio-separator --extract-vocals
 ```
 
 ### Which Method Should You Use?
@@ -296,6 +302,30 @@ Karaoke King supports two vocal separation methods:
 |----------|-------------------|
 | Quick testing | FFmpeg |
 | Large batches | FFmpeg |
+
+### Optional Vocal Extraction
+
+Both methods support optional vocal extraction using the `--extract-vocals` flag:
+
+**Benefits:**
+- Create separate vocal and instrumental files
+- Useful for remixing, analysis, or vocal practice
+- FFmpeg: Instant extraction using center-channel isolation
+- audio-separator: High-quality vocal extraction using AI
+
+**Usage:**
+```bash
+# Basic usage - creates instrumental only
+./karaoke_maker.sh -i song.flac -o output/
+
+# With vocal extraction - creates both instrumental and vocals
+./karaoke_maker.sh -i song.flac -o output/ --extract-vocals
+```
+
+**Output files:**
+- `song_instrumental.flac` - Karaoke track (always created)
+- `song_vocals.flac` - Isolated vocals (only when --extract-vocals is used)
+
 | Professional recordings | audio-separator |
 | Complex instrumentals | audio-separator |
 | Most pop/rock songs | Either works well |

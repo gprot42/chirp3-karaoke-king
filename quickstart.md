@@ -52,6 +52,26 @@ uv run setup_music.py --files songs/ --artist "Your Artist Name"
 
 # High-quality batch processing
 ./karaoke_maker.sh -i songs/ -o songs-karaoke/ --separator audio-separator
+
+### Extract vocals (optional):
+
+By default, only instrumental tracks are created. Use `--extract-vocals` to also save vocals to separate files:
+
+```bash
+# Extract vocals with FFmpeg (fast)
+./karaoke_maker.sh -i "songs/Your Song.flac" -o songs-karaoke/ --extract-vocals
+
+# Extract vocals with audio-separator (high quality)
+./karaoke_maker.sh -i "songs/Your Song.flac" -o songs-karaoke/ --separator audio-separator --extract-vocals
+
+# Batch processing with vocal extraction
+./karaoke_maker.sh -i songs/ -o songs-karaoke/ --extract-vocals
+```
+
+**Output files:**
+- Instrumental: `Artist - Title_instrumental.flac`
+- Vocals (when enabled): `Artist - Title_vocals.flac`
+
 ```
 
 ## 3. Run the Application
