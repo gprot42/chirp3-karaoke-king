@@ -38,6 +38,7 @@ output/
 songs.json
 leaderboard.json
 songs-karaoke/
+songs-original/
 
 # IDE
 .vscode/

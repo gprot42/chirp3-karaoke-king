@@ -77,29 +77,58 @@ def clean_filename(title):
 
 def clean_title(title, artist_arg=""):
     t = title.lower()
-    if " - " in t: t = t.split(" - ")[0]
     
-    remove_list = ["backing track", "guitar", "bass", "drum", "vocal", "karaoke", "version", 
-                   "instrumental", "cover", "tribute", "hq", "demo", "remastered", "with click", 
-                   "lyrics", "(", ")", "[", "]"]
-    for word in remove_list: t = t.replace(word, "")
-        
+    # Remove track numbers (e.g., "01_", "02 ", etc.)
+    t = re.sub(r'^\d+[\s_-]*', '', t)
+    
+    # Split on " - " and take first part
+    if " - " in t: 
+        t = t.split(" - ")[0]
+    
+    # Remove common karaoke/instrumental markers
+    remove_list = [
+        "backing track", "guitar", "bass", "drum", "vocal", "karaoke", "version", 
+        "instrumental", "cover", "tribute", "hq", "demo", "remastered", "with click", 
+        "lyrics", "uvr", "mdx", "net", "inst", "main", "s_uvr", "_uvr", 
+        "(", ")", "[", "]", "_s_", "_"
+    ]
+    for word in remove_list: 
+        t = t.replace(word, " ")
+    
+    # Remove artist name if provided
     if artist_arg:
         t = t.replace(artist_arg.lower(), "")
         for part in artist_arg.split():
-            if len(part) > 3: t = t.replace(part.lower(), "")
-    return " ".join(t.split()).title()
+            if len(part) > 3: 
+                t = t.replace(part.lower(), "")
+    
+    # Clean up multiple spaces and title case
+    t = " ".join(t.split()).title()
+    
+    # Remove apostrophes artifacts (e.g., "You Re" -> "You're")
+    t = t.replace(" Re ", "'re ")
+    t = t.replace(" S ", "'s ")
+    t = t.replace(" T ", "'t ")
+    t = t.replace(" Ll ", "'ll ")
+    t = t.replace(" Ve ", "'ve ")
+    
+    return t
 
 def fetch_synced_lyrics(artist, song_title, duration):
-    print(f"      🔎 Lyrics: {artist} - {song_title} ...", end="")
+    print(f"      🔎 Lyrics: {artist} - {song_title} ...", end="", flush=True)
     search_url = "https://lrclib.net/api/search"
     params = {'artist_name': artist, 'track_name': song_title}
     
     try:
         resp = requests.get(search_url, params=params, timeout=10)
-        if resp.status_code != 200: return None
+        if resp.status_code != 200: 
+            print(" ❌ No response")
+            return None
         data = resp.json()
-        if not data: return None
+        if not data: 
+            print(" ❌ Not found")
+            return None
+        
         best_match = None
         best_diff = 9999
         for track in data:
@@ -108,11 +137,16 @@ def fetch_synced_lyrics(artist, song_title, duration):
             if diff < best_diff:
                 best_diff = diff
                 best_match = track
+        
         if best_match:
             print(f" ✅ Found!")
             return best_match['syncedLyrics']
+        else:
+            print(" ❌ No synced lyrics")
         return None
-    except: return None
+    except Exception as e:
+        print(f" ❌ Error: {e}")
+        return None
 
 def parse_lrc(lrc_text):
     lines = []
@@ -311,6 +345,18 @@ def get_audio_metadata(filepath):
     except: return None, None
 
 def copy_file_to_songs(source_path, dest_filename):
+    """Copy file to songs-karaoke directory, or use existing path if already inside songs-karaoke"""
+    # Check if source is already within SONGS_DIR
+    abs_source = os.path.abspath(source_path)
+    abs_songs_dir = os.path.abspath(SONGS_DIR)
+    
+    # If file is already in songs-karaoke/, don't copy - just use relative path
+    if abs_source.startswith(abs_songs_dir + os.sep):
+        rel_path = os.path.relpath(abs_source, abs_songs_dir)
+        print(f"      📍 Already in songs-karaoke: {rel_path}")
+        return rel_path
+    
+    # File is outside songs-karaoke/, copy it
     dest_path = os.path.join(SONGS_DIR, dest_filename)
     if source_path.lower().endswith('.mp3'):
         print(f"      📂 Copying file...", end="")
@@ -318,7 +364,7 @@ def copy_file_to_songs(source_path, dest_filename):
             import shutil
             shutil.copy2(source_path, dest_path)
             print(" ✅")
-            return True
+            return dest_filename
         except: 
             print(" ❌"); return False
     else:
@@ -329,23 +375,31 @@ def copy_file_to_songs(source_path, dest_filename):
             import shutil
             shutil.copy2(source_path, dest_path)
             print(" ✅")
-            return dest_path
+            return os.path.basename(dest_path)
         except:
             print(" ❌"); return False
 
 def process_local_files(directory, artist_name, album_name=None):
     print(f"\n🎤 Processing local files from: {directory}")
+    # Escape directory path to handle special glob characters like brackets
+    escaped_dir = glob.escape(directory)
     audio_files = []
+    # Search recursively in all subdirectories
     for ext in ['*.mp3', '*.ogg', '*.flac']:
-        audio_files.extend(glob.glob(os.path.join(directory, ext)))
-        audio_files.extend(glob.glob(os.path.join(directory, ext.upper())))
+        audio_files.extend(glob.glob(os.path.join(escaped_dir, '**', ext), recursive=True))
+        audio_files.extend(glob.glob(os.path.join(escaped_dir, '**', ext.upper()), recursive=True))
     
-    if not audio_files: return {}
+    if not audio_files: 
+        print("   ⚠️ No audio files found")
+        return {}
+    
+    print(f"   📁 Found {len(audio_files)} audio file(s)")
     json_entries = {}
     
     for audio_path in sorted(audio_files):
         filename = os.path.basename(audio_path)
-        print(f"\n   🎤 Processing: {filename}")
+        rel_path = os.path.relpath(audio_path, directory)
+        print(f"\n   🎤 Processing: {rel_path}")
         duration = get_audio_duration(audio_path)
         meta_artist, meta_title = get_audio_metadata(audio_path)
         
@@ -353,29 +407,49 @@ def process_local_files(directory, artist_name, album_name=None):
         artist = meta_artist if meta_artist else (artist_name if artist_name else "Unknown Artist")
         clean_name = clean_title(title, artist_arg=artist)
         print(f"      📝 Title: {clean_name}")
+        print(f"      🎤 Artist: {artist}")
         
         file_id = clean_filename(clean_name)
         dest_filename = f"{file_id}.mp3"
-        copied_path = copy_file_to_songs(audio_path, dest_filename)
+        result = copy_file_to_songs(audio_path, dest_filename)
         
-        if copied_path:
-            if copied_path != True: dest_filename = os.path.basename(copied_path)
+        if result:
+            # result is either the destination filename or relative path
+            final_filename = result if isinstance(result, str) else dest_filename
             lrc = fetch_synced_lyrics(artist, clean_name, duration)
             if lrc:
                 clean_lyrics, lyrics_map, intro_offset = generate_lyrics_map(lrc)
             else:
+                print(f"      ⚠️ Using generic lyrics (no match found)")
                 clean_lyrics, lyrics_map, intro_offset = generate_lyrics_map(GENERIC_LYRICS, duration)
             
             json_entries[file_id] = {
                 "title": f"{artist} - {clean_name}",
                 "artist": artist,
-                "filename": dest_filename,
+                "filename": final_filename,
                 "lyrics": clean_lyrics,
                 "lyrics_map": lyrics_map,
                 "start_offset": intro_offset
             }
             if album_name: json_entries[file_id]["album"] = album_name
     return json_entries
+
+def remove_album_songs(json_db, album_name):
+    """Remove all songs from a specific album"""
+    # Case-insensitive matching
+    album_lower = album_name.lower()
+    removed = []
+    
+    songs_to_remove = []
+    for song_id, song_data in json_db.items():
+        if 'album' in song_data and song_data['album'].lower() == album_lower:
+            songs_to_remove.append(song_id)
+            removed.append(song_data.get('title', song_id))
+    
+    for song_id in songs_to_remove:
+        del json_db[song_id]
+    
+    return removed
 
 def main():
     parser = argparse.ArgumentParser(description='Setup music for karaoke system')
@@ -384,20 +458,40 @@ def main():
     parser.add_argument('--mixtape', metavar='FILE', help='CSV file')
     parser.add_argument('--artist', metavar='NAME', help='Artist name')
     parser.add_argument('--album', metavar='NAME', help='Album name')
+    parser.add_argument('--clean', action='store_true', help='Start fresh - wipe songs.json and rebuild from scratch')
+    parser.add_argument('--remove-album', metavar='ALBUM', help='Remove all songs from specified album')
     parser.add_argument('legacy_args', nargs='*', help=argparse.SUPPRESS)
     args = parser.parse_args()
     
     if not os.path.exists(SONGS_DIR): os.makedirs(SONGS_DIR, exist_ok=True)
     
-    # Load DB
-    if os.path.exists(JSON_PATH):
+    # Load or clean DB
+    if args.clean:
+        print("🧹 Starting fresh - creating new songs.json database...")
+        json_db = {}
+    elif os.path.exists(JSON_PATH):
         try:
-            with open(JSON_PATH, 'r', encoding='utf-8') as f: json_db = json.load(f)
-        except: json_db = {}
-    else: json_db = {}
+            with open(JSON_PATH, 'r', encoding='utf-8') as f: 
+                json_db = json.load(f)
+            print(f"📖 Loaded existing database with {len(json_db)} song(s)")
+        except: 
+            json_db = {}
+    else: 
+        json_db = {}
+    
+    # Remove album if requested
+    if args.remove_album:
+        print(f"\n🗑️  Removing album: {args.remove_album}")
+        removed = remove_album_songs(json_db, args.remove_album)
+        if removed:
+            print(f"   ✅ Removed {len(removed)} song(s):")
+            for title in removed:
+                print(f"      - {title}")
+        else:
+            print(f"   ⚠️  No songs found with album '{args.remove_album}'")
     
     # Update Default Song if needed (Force update to fix timings)
-    print("🎄 Updating Default Song (US Marine Band - Archive.org)...")
+    print("\n🎄 Updating Default Song (US Marine Band - Archive.org)...")
     default_path = os.path.join(SONGS_DIR, DEFAULT_SONG['filename'])
     download_file(DEFAULT_SONG['url'], default_path) 
     
@@ -424,4 +518,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -15,7 +15,22 @@ mkdir -p songs songs-karaoke
 cp ~/Music/*.flac songs/
 
 # Import into the system
-uv run setup_music.py --files songs/ --artist "Your Artist Name"
+./03-setup_music.py --files songs/ --artist "Your Artist Name"
+```
+
+### Import from folders with special characters (NEW):
+```bash
+# Works with brackets, unicode, and other special characters
+./03-setup_music.py --files "Album [192kHz · 24bit]/" --artist "Artist Name"
+```
+
+### Database Management (NEW):
+```bash
+# Start fresh (clean and rebuild)
+./03-setup_music.py --clean --files songs/ --artist "Artist Name"
+
+# Remove specific album
+./03-setup_music.py --remove-album "Album Name"
 ```
 
 ## 2. Create Karaoke Tracks
@@ -52,6 +67,7 @@ uv run setup_music.py --files songs/ --artist "Your Artist Name"
 
 # High-quality batch processing
 ./karaoke_maker.sh -i songs/ -o songs-karaoke/ --separator audio-separator
+```
 
 ### Extract vocals (optional):
 
@@ -72,8 +88,6 @@ By default, only instrumental tracks are created. Use `--extract-vocals` to also
 - Instrumental: `Artist - Title_instrumental.flac`
 - Vocals (when enabled): `Artist - Title_vocals.flac`
 
-```
-
 ## 3. Run the Application
 
 ```bash
@@ -81,6 +95,15 @@ uv run python main.py
 ```
 
 Then open: http://localhost:8080
+
+### First-time Google Cloud Setup
+
+If you see an API not enabled error:
+
+1. The app will show you a direct link to enable the Speech-to-Text API
+2. Click the link and enable the API in Google Cloud Console
+3. Wait a few minutes for changes to propagate
+4. Restart the application
 
 ## File Naming
 
@@ -117,6 +140,21 @@ By default, output format matches input format (FLAC→FLAC, MP3→MP3, etc.)
 - For Apple Silicon Macs with audio-separator, use Python 3.10 for best performance
 - audio-separator first run will download AI models (takes a few minutes)
 - Subsequent audio-separator runs are much faster
+- **NEW**: Progress bar is now draggable for easy song navigation
+- **NEW**: Skip Intro is disabled by default (enable if needed)
+- **NEW**: Folders with special characters (brackets, unicode) are fully supported
+
+## New Features
+
+### User Interface
+- **Draggable Progress Bar**: Click and drag to seek anywhere in the song
+- **Skip Intro**: Disabled by default, enable to jump -5s before first vocals
+- **Touch Support**: Progress bar works on mobile devices too
+
+### Music Setup
+- **Special Characters**: Import from folders with `[brackets]`, unicode `·`, etc.
+- **Database Cleanup**: `--clean` to start fresh, `--remove-album` for selective removal
+- **Better Error Messages**: Clear guidance when Google Cloud API needs enabling
 
 ## Need Help?
 

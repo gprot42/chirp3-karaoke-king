@@ -8,6 +8,10 @@ import sys
 import time
 import random
 import traceback
+import warnings
+
+# Suppress Python version deprecation warnings from Google Cloud
+warnings.filterwarnings("ignore", category=FutureWarning, module="google.api_core._python_version_support")
 
 # --- LOGGING SETUP ---
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -27,10 +31,13 @@ try:
     import google.auth
     from google.cloud.speech_v2 import SpeechClient
     from google.cloud.speech_v2.types import RecognitionConfig, RecognizeRequest, RecognitionFeatures
+    from google.api_core import exceptions as gcp_exceptions
+    import grpc
     GCP_AVAILABLE = True
     print("✅ Google Cloud libraries loaded")
 except ImportError:
     GCP_AVAILABLE = False
+    gcp_exceptions = None
     print("❌ Google Cloud libraries NOT found. (pip install google-cloud-speech)")
 
 from flask import Flask, render_template, request, jsonify, send_from_directory
@@ -172,18 +179,26 @@ def transcribe():
     
     if not GCP_AVAILABLE:
         print("❌ FAILURE: Google Cloud Libraries missing.")
-        return jsonify({'transcript': "Server Config Error", 'score': 0})
+        return jsonify({
+            'error': 'Google Cloud libraries not installed. Run: pip install google-cloud-speech',
+            'transcript': '',
+            'score': 0
+        }), 500
 
     if not PROJECT_ID:
         print("❌ FAILURE: No Project ID found.")
-        return jsonify({'error': 'Server Config Error: No Project ID'}), 500
+        return jsonify({
+            'error': 'No Google Cloud Project ID configured. Set GOOGLE_CLOUD_PROJECT environment variable.',
+            'transcript': '',
+            'score': 0
+        }), 500
 
     audio_file = request.files.get('audio_data')
     song_id = request.form.get('song_id')
     
     if not audio_file: 
         print("❌ FAILURE: No audio file received.")
-        return jsonify({'error': 'No audio'}), 400
+        return jsonify({'error': 'No audio file received'}), 400
     
     content = audio_file.read()
     print(f"📦 Received Audio Size: {len(content)} bytes")
@@ -237,13 +252,77 @@ def transcribe():
             'score': score,
             'comparison': comparison
         })
+    
+    except gcp_exceptions.PermissionDenied as e:
+        error_msg = str(e)
+        print(f"❌ PERMISSION DENIED: {error_msg}")
+        
+        # Check if it's an API not enabled error
+        if "has not been used" in error_msg or "is disabled" in error_msg or "SERVICE_DISABLED" in error_msg:
+            api_url = f"https://console.developers.google.com/apis/api/speech.googleapis.com/overview?project={PROJECT_ID}"
+            friendly_error = f"Speech-to-Text API is not enabled for project '{PROJECT_ID}'"
+            print(f"⚠️  {friendly_error}")
+            print(f"🔗 Enable it here: {api_url}")
+            
+            return jsonify({
+                'error': 'API Not Enabled',
+                'message': friendly_error,
+                'instructions': 'Please enable the Cloud Speech-to-Text API for your project.',
+                'enable_url': api_url,
+                'transcript': '',
+                'score': 0
+            }), 403
+        
+        # Generic permission error
+        return jsonify({
+            'error': 'Permission Denied',
+            'message': 'Check your Google Cloud credentials and permissions',
+            'details': error_msg,
+            'transcript': '',
+            'score': 0
+        }), 403
+    
+    except grpc.RpcError as e:
+        error_msg = str(e)
+        print(f"❌ GRPC ERROR: {error_msg}")
+        
+        # Check for API not enabled error in grpc
+        if e.code() == grpc.StatusCode.PERMISSION_DENIED:
+            if "has not been used" in error_msg or "is disabled" in error_msg:
+                api_url = f"https://console.developers.google.com/apis/api/speech.googleapis.com/overview?project={PROJECT_ID}"
+                friendly_error = f"Speech-to-Text API is not enabled for project '{PROJECT_ID}'"
+                print(f"⚠️  {friendly_error}")
+                print(f"🔗 Enable it here: {api_url}")
+                
+                return jsonify({
+                    'error': 'API Not Enabled',
+                    'message': friendly_error,
+                    'instructions': 'Please enable the Cloud Speech-to-Text API for your project.',
+                    'enable_url': api_url,
+                    'transcript': '',
+                    'score': 0
+                }), 403
+        
+        # Generic gRPC error
+        return jsonify({
+            'error': 'gRPC Error',
+            'message': 'Communication error with Google Cloud',
+            'details': error_msg,
+            'transcript': '',
+            'score': 0
+        }), 500
+    
     except Exception as e:
         print("❌ FATAL ERROR during transcription:")
         traceback.print_exc()
-        return jsonify({'error': str(e)}), 500
+        return jsonify({
+            'error': 'Transcription Failed',
+            'message': str(e),
+            'transcript': '',
+            'score': 0
+        }), 500
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
     print(f"🚀 Server running on http://localhost:{port}")
     app.run(debug=True, host='0.0.0.0', port=port)
-

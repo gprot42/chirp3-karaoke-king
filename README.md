@@ -8,12 +8,15 @@ Karaoke King - An advanced karaoke application with real-time transcription and 
 - **Karaoke Teleprompter**: Word-by-word lyric highlighting synchronized with the music
 - **Advanced Scoring Engine**: Fuzzy matching with Jaro-Winkler similarity algorithm for intelligent scoring
 - **Flexible Recording Options**: Choose from 10s to 60s durations or full song mode
-- **Sync Adjustment**: Fine-tune lyric timing with ±0.5s adjustments
+- **Draggable Progress Bar** (NEW): Click and drag to seek anywhere in the song with smooth performance
+- **Sync Adjustment**: Fine-tune lyric timing with ±0.1s adjustments
 - **Leaderboard System**: Compete with other singers and track high scores
 - **Audio Visualization**: Real-time frequency spectrum display during playback
-- **Skip Intro Feature**: Automatically jump to vocals for faster practice
+- **Skip Intro Feature**: Optional jump to vocals (-5s before first lyric)
 - **Visual Countdown**: 3-2-1 countdown before recording starts
-- **Responsive Design**: Works seamlessly on desktops
+- **Responsive Design**: Works seamlessly on desktops and mobile devices
+- **Database Management** (NEW): Clean and rebuild or selectively remove albums
+- **Special Character Support** (NEW): Import music from folders with brackets, unicode, etc.
 
 <img width="1508" height="763" alt="Screenshot 2025-12-11 at 20 55 53" src="https://github.com/user-attachments/assets/6188911e-395b-4a78-8d64-16c86785df39" />
 
@@ -51,6 +54,9 @@ export GOOGLE_CLOUD_PROJECT="your-project-id"
 
 # Authenticate with Google Cloud
 gcloud auth application-default login
+
+# Enable the Speech-to-Text API
+gcloud services enable speech.googleapis.com
 ```
 
 3. Install dependencies using uv:
@@ -61,7 +67,11 @@ uv sync
 4. Initialize the song database:
 ```bash
 # Download songs from Bandcamp
-uv run python setup_music.py <bandcamp_album_url> <name of artist or band>
+./03-setup_music.py --bandcamp <bandcamp_album_url> --artist "Artist Name"
+
+# Or import from local files (supports special characters in folder names)
+./03-setup_music.py --files "path/to/music/" --artist "Artist Name"
+
 # Or see README_MUSIC_SETUP.md for detailed music setup instructions
 ```
 
@@ -89,16 +99,39 @@ docker build -t karaoke-king .
 docker run -p 8080:8080 karaoke-king
 ```
 
+## New Features in This Release
+
+### User Interface Improvements
+- **Draggable Progress Bar**: Smooth seeking by clicking and dragging the progress bar
+  - Works on desktop (mouse) and mobile (touch)
+  - Live time display during drag
+  - Precise navigation to any point in the song
+- **Skip Intro Default Changed**: Now disabled by default (can be enabled per recording)
+- **Improved Error Messages**: Clear guidance when Google Cloud API needs enabling with direct links
+
+### Music Management
+- **Special Character Support**: Import from folders with brackets `[192kHz]`, unicode `·`, and other special characters
+- **Database Cleanup Tools**:
+  - `--clean` flag: Wipe and rebuild songs.json from scratch
+  - `--remove-album "Name"`: Remove all songs from a specific album
+  - Case-insensitive album matching
+  - Shows what was removed with clear feedback
+
+### Technical Improvements
+- **Warning Suppression**: Python version deprecation warnings no longer clutter console output
+- **Better Exception Handling**: Catches both gRPC and Google Cloud API exceptions properly
+- **Glob Pattern Fixes**: Correctly handles directory names with special characters
+
 ## Recording Durations
 
 Choose your preferred recording duration:
 - **Quick Test**: 10 seconds
-- **Short**: 20 seconds (default)
+- **Short**: 20 seconds
 - **Medium**: 30 seconds
 - **Long**: 40 seconds
 - **Extended**: 50 seconds
 - **Minute**: 60 seconds
-- **Full Song**: Complete track
+- **Full Song**: Complete track (default)
 
 ## Scoring System
 
@@ -106,10 +139,34 @@ The application uses an advanced AI-powered scoring engine that:
 - Normalizes text and handles contractions ("gonna" → "going to")
 - Uses Jaro-Winkler similarity for fuzzy matching
 - Awards full points for exact matches (green)
-- Gives partial credit for close matches (yellow)
+- Gives partial credit for close matches (yellow, 80%)
 - Deducts points for wrong words (red)
 - Identifies missing lyrics (gray)
-- Applies a "vibe boost" for similar word counts
+
+## Music Setup & Database Management
+
+### Quick Import
+```bash
+# Import from directory (supports special characters)
+./03-setup_music.py --files "Album [Special Edition]/" --artist "Artist"
+
+# Import with album name
+./03-setup_music.py --files "path/to/music/" --artist "Artist" --album "Album Name"
+```
+
+### Database Management (NEW)
+```bash
+# Clean and rebuild entire database
+./03-setup_music.py --clean --files "path/to/all/music/" --artist "Various"
+
+# Remove specific album (case-insensitive)
+./03-setup_music.py --remove-album "Old Album Name"
+
+# Then re-import with corrected metadata
+./03-setup_music.py --files "path/to/album/" --artist "Artist" --album "New Album Name"
+```
+
+See [README_MUSIC_SETUP.md](README_MUSIC_SETUP.md) for complete documentation.
 
 ## AI Audio Separation Performance
 
@@ -228,6 +285,8 @@ chirp3-karaoke-king/
 │   └── ...
 ├── songs-karaoke/               # ← PROCESSED KARAOKE FILES GO HERE
 │   ├── artist_track_(Instrumental)_UVR-MDX-NET-Inst_Main.wav
+│   ├── Album [Special Edition]/  # ← Subdirectories with special chars supported
+│   │   └── track.mp3
 │   └── ...
 ├── songs-tobeprocessed/         # ← RAW FILES WAITING PROCESSING
 └── songs.json                  # Track metadata database
@@ -243,8 +302,8 @@ This is where you should store your original audio files (MP3, FLAC, WAV):
 
 #### 2. **Import Your Music**:
 ```bash
-# Import from a directory
-uv run setup_music.py --files /path/to/your/music --artist "Artist Name" --album "Album Name"
+# Import from a directory (supports special characters in folder names)
+./03-setup_music.py --files "path/to/Album [Special Edition]/" --artist "Artist Name" --album "Album Name"
 
 # Or if you have them in a folder already
 cp /path/to/your/music/*.mp3 songs/
@@ -302,6 +361,9 @@ Karaoke King supports two vocal separation methods:
 |----------|-------------------|
 | Quick testing | FFmpeg |
 | Large batches | FFmpeg |
+| Professional recordings | audio-separator |
+| Complex instrumentals | audio-separator |
+| Most pop/rock songs | Either works well |
 
 ### Optional Vocal Extraction
 
@@ -326,27 +388,18 @@ Both methods support optional vocal extraction using the `--extract-vocals` flag
 - `song_instrumental.flac` - Karaoke track (always created)
 - `song_vocals.flac` - Isolated vocals (only when --extract-vocals is used)
 
-| Professional recordings | audio-separator |
-| Complex instrumentals | audio-separator |
-| Most pop/rock songs | Either works well |
-
-3. Processed karaoke files appear in `songs-karaoke/` folder
-
-#### 4. **File Naming Convention**:
-- **Original**: `Artist - Title.flac` (in `songs/`)
-- **Processed**: `Artist - Title_(Instrumental)_UVR-MDX-NET-Inst_Main.wav` (in `songs-karaoke/`)
-
 ## Project Structure
 
 ```
 karaoke-king/
 ├── main.py              # Flask application server
-├── setup_music.py       # Download and setup music
+├── 03-setup_music.py    # Music import and database management
+├── setup_music.py       # Legacy music import script
 ├── karaoke_maker.py     # AI-powered vocal separation for karaoke tracks
 ├── pyproject.toml       # Project configuration and dependencies
 ├── requirements.txt     # Legacy requirements file (optional)
 ├── Dockerfile           # Docker configuration
-├── artists.sh           # Example quickstart Artist data management script, wrapper to setup_music.py
+├── artists_example.sh   # Example batch processing script
 ├── static/              # Frontend assets
 │   ├── audio-processor.js  # Audio manipulation
 │   └── style.css        # Styling
@@ -359,8 +412,45 @@ karaoke-king/
 ├── README.md            # Main documentation
 ├── README_MUSIC_SETUP.md # Music setup guide
 ├── README_KARAOKE_MAKER.md # Karaoke maker guide
+├── quickstart.md        # Quick start guide
 └── .uv/                 # uv project cache (gitignored)
 ...
+```
+
+## Troubleshooting
+
+### Google Cloud API Not Enabled
+
+If you see a permission denied error about the Speech-to-Text API:
+
+1. The application will display a direct link to enable the API
+2. Click the link and enable the Cloud Speech-to-Text API
+3. Wait 2-3 minutes for the changes to propagate
+4. Restart the application and try again
+
+**Manual Enable:**
+```bash
+gcloud services enable speech.googleapis.com
+```
+
+### Special Characters in Folder Names
+
+The system now fully supports:
+- Brackets: `[192kHz · 24bit]`
+- Unicode characters: `·`, `é`, `ñ`, etc.
+- Spaces and hyphens
+- All common file system characters
+
+### Database Issues
+
+If your database has duplicate entries or corrupted data:
+
+```bash
+# Option 1: Clean rebuild
+./03-setup_music.py --clean --files "path/to/music/" --artist "Artist"
+
+# Option 2: Remove specific album
+./03-setup_music.py --remove-album "Album Name"
 ```
 
 ## Disclaimer & Legal Notice

@@ -13,11 +13,11 @@
         .control-panel { height: 100vh; overflow-y: auto; padding-right: 0.5rem; }
         .glass { background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; }
         
-        .lyric-line { transition: opacity 0.3s; opacity: 0.3; margin-bottom: 1rem; cursor: pointer; }
+        .lyric-line { transition: opacity 0.3s; opacity: 0.6; margin-bottom: 1rem; cursor: pointer; }
         .line-active { opacity: 1; transform: scale(1.02); transition: all 0.2s; }
         
         .lyric-word { display: inline-block; margin-right: 0.3em; transition: color 0.1s; }
-        .word-future { color: #64748b; } 
+        .word-future { color: #94a3b8; } 
         .word-current { color: #facc15; text-shadow: 0 0 15px #eab308; transform: scale(1.2); display:inline-block; font-weight: 900;}
         .word-past { color: #e2e8f0; opacity: 0.8; }
 
@@ -33,6 +33,72 @@
 
         ::-webkit-scrollbar { width: 4px; }
         ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+
+        /* Progress/Seek Bar Styles */
+        .progress-bar-container {
+            position: relative;
+            width: 100%;
+            height: 6px;
+            background: #334155;
+            border-radius: 3px;
+            cursor: pointer;
+            margin: 0.5rem 0;
+            user-select: none;
+        }
+        .progress-bar-container:hover .progress-bar-thumb {
+            opacity: 1 !important;
+            transform: translateY(-50%) scale(1.2);
+        }
+        .progress-bar-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+            border-radius: 3px;
+            transition: width 0.05s linear;
+            position: relative;
+            pointer-events: none;
+        }
+        .progress-bar-fill.seeking {
+            transition: none;
+        }
+        .progress-bar-thumb {
+            position: absolute;
+            right: -6px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 14px;
+            height: 14px;
+            background: white;
+            border-radius: 50%;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            opacity: 0;
+            transition: opacity 0.2s, transform 0.1s;
+            pointer-events: none;
+        }
+        .progress-bar-fill:not([style*="width: 0"]) .progress-bar-thumb {
+            opacity: 1;
+        }
+        .time-display {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.7rem;
+            color: #94a3b8;
+            margin-top: 0.25rem;
+        }
+        
+        /* Enhanced Visualizer Styles */
+        .viz-canvas {
+            filter: blur(0.5px);
+            background: linear-gradient(135deg, rgba(15,23,42,0.9) 0%, rgba(30,41,59,0.9) 100%);
+            border-radius: 8px;
+        }
+        .viz-label {
+            font-size: 0.65rem;
+            font-weight: bold;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 0.25rem;
+        }
     </style>
 </head>
 <body class="flex h-screen bg-slate-900 text-white p-2 gap-2">
@@ -54,6 +120,21 @@
                     {% endfor %}
                 </select>
             </div>
+            
+            <!-- Progress/Seek Bar -->
+            <div id="progressSection" class="hidden">
+                <label class="text-[10px] font-bold text-gray-400 uppercase mb-1 block">Track Position</label>
+                <div class="progress-bar-container" id="progressBarContainer">
+                    <div class="progress-bar-fill" id="progressBarFill" style="width: 0%">
+                        <div class="progress-bar-thumb"></div>
+                    </div>
+                </div>
+                <div class="time-display">
+                    <span id="currentTime">0:00</span>
+                    <span id="totalTime">0:00</span>
+                </div>
+            </div>
+            
             <div>
                 <label class="text-[10px] font-bold text-gray-400 uppercase mb-1 block">Recording Duration</label>
                 <select id="durationSelect" class="w-full bg-slate-800 border border-slate-600 rounded p-2 text-sm outline-none focus:border-blue-500">
@@ -68,7 +149,7 @@
             </div>
             <div class="flex items-center justify-between bg-slate-800 p-2 rounded">
                 <span class="text-[10px] font-bold text-gray-300 uppercase">Skip Intro (-5s)</span>
-                <input type="checkbox" id="skipIntro" checked class="accent-blue-500 h-4 w-4">
+                <input type="checkbox" id="skipIntro" class="accent-blue-500 h-4 w-4">
             </div>
         </div>
 
@@ -104,24 +185,36 @@
                 </div>
             </div>
         </div>
-
-        <div class="h-16 glass relative overflow-hidden">
-            <canvas id="vizCanvas" class="w-full h-full opacity-80"></canvas>
-        </div>
-
-        <div class="mt-auto pb-2">
-            <div id="status" class="text-center text-[10px] font-bold text-blue-400 uppercase mb-2 tracking-wider">READY</div>
-            <div class="flex gap-2">
-                <button id="recordBtn" disabled class="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">🎤 SING</button>
-                <button id="stopBtn" disabled class="flex-1 py-3 bg-red-600 hover:bg-red-500 rounded font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">⏹ STOP</button>
-            </div>
-        </div>
     </div>
 
     <!-- RIGHT: LYRICS & OVERLAYS -->
     <div class="flex-1 glass relative flex flex-col h-full overflow-hidden">
+        <!-- Control Buttons at Top -->
+        <div class="p-4 border-b border-white/10 bg-slate-900/50 flex items-center justify-center gap-4">
+            <div id="status" class="text-[11px] font-bold text-blue-400 uppercase tracking-wider">READY</div>
+            <button id="recordBtn" disabled class="px-8 py-3 bg-green-600 hover:bg-green-500 rounded-lg font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">🎤 SING</button>
+            <button id="stopBtn" disabled class="px-8 py-3 bg-red-600 hover:bg-red-500 rounded-lg font-bold text-sm shadow-lg disabled:opacity-50 disabled:bg-slate-700 transition-all">⏹ STOP</button>
+        </div>
+        
+        <!-- Lyrics Area -->
         <div id="lyricsContainer" class="flex-1 overflow-y-auto p-8 text-center space-y-6 scroll-smooth no-scrollbar">
             <div class="text-gray-500 italic mt-40">Select a track from the left to begin...</div>
+        </div>
+        
+        <!-- Visualizers Below Lyrics -->
+        <div class="p-4 border-t border-white/10 bg-slate-900/50">
+            <div class="grid grid-cols-2 gap-4">
+                <!-- Music Visualizer (Left) - Cyan/Blue -->
+                <div>
+                    <div class="viz-label text-cyan-400 text-center">🎵 Music</div>
+                    <canvas id="musicVizCanvas" class="viz-canvas w-full h-24"></canvas>
+                </div>
+                <!-- Microphone Visualizer (Right) - Orange/Red -->
+                <div>
+                    <div class="viz-label text-orange-400 text-center">🎤 Microphone</div>
+                    <canvas id="micVizCanvas" class="viz-canvas w-full h-24"></canvas>
+                </div>
+            </div>
         </div>
 
         <div id="countdownOverlay" class="absolute inset-0 bg-black/90 hidden items-center justify-center z-50 backdrop-blur-sm">
@@ -169,13 +262,40 @@
         const syncInput = document.getElementById('syncInput');
         const countdownOverlay = document.getElementById('countdownOverlay');
         const countdownText = document.getElementById('countdownText');
+        const progressSection = document.getElementById('progressSection');
+        const progressBarContainer = document.getElementById('progressBarContainer');
+        const progressBarFill = document.getElementById('progressBarFill');
+        const currentTimeDisplay = document.getElementById('currentTime');
+        const totalTimeDisplay = document.getElementById('totalTime');
         
         let globalSyncOffset = 0.0;
         let stopTimer = null;
-        let audioContext, analyser, micSource;
-        let mediaRecorder;     // Missing in previous version
-        let audioChunks = [];  // Missing in previous version
+        let audioContext, musicAnalyser, micAnalyser, micSource;
+        let mediaRecorder;
+        let audioChunks = [];
         let currentScore = 0;
+        let isSeeking = false;
+        let isDragging = false;
+
+        // --- EARLY AUDIO PERMISSION REQUEST ---
+        // Request audio permissions on page load
+        window.addEventListener('load', async () => {
+            try {
+                // Create AudioContext early to prompt for permissions
+                const AC = window.AudioContext || window.webkitAudioContext;
+                audioContext = new AC();
+                
+                // Request microphone permission early
+                const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+                stream.getTracks().forEach(track => track.stop()); // Stop immediately, just needed permission
+                
+                statusDiv.innerText = "AUDIO READY";
+                console.log("✅ Audio permissions granted");
+            } catch(e) {
+                console.warn("⚠️ Audio permission not granted:", e);
+                statusDiv.innerText = "READY (Click to enable audio)";
+            }
+        });
 
         // --- SYNC ---
         function adjustSync(amount) {
@@ -193,39 +313,220 @@
 
         // --- AUDIO ---
         function initAudio() {
-            if (audioContext) return;
+            if (audioContext && audioContext.state === 'running') return;
             const AC = window.AudioContext || window.webkitAudioContext;
-            audioContext = new AC();
-            analyser = audioContext.createAnalyser();
-            analyser.fftSize = 64;
-            const source = audioContext.createMediaElementSource(audioPlayer);
-            source.connect(analyser);
-            analyser.connect(audioContext.destination);
-            drawViz();
+            if (!audioContext) audioContext = new AC();
+            if (audioContext.state === 'suspended') audioContext.resume();
+            
+            if (!musicAnalyser) {
+                musicAnalyser = audioContext.createAnalyser();
+                musicAnalyser.fftSize = 128;
+                musicAnalyser.smoothingTimeConstant = 0.85;
+                const source = audioContext.createMediaElementSource(audioPlayer);
+                source.connect(musicAnalyser);
+                musicAnalyser.connect(audioContext.destination);
+                drawMusicViz();
+            }
         }
 
-        function drawViz() {
-            const canvas = document.getElementById('vizCanvas');
+        function drawMusicViz() {
+            const canvas = document.getElementById('musicVizCanvas');
             const ctx = canvas.getContext('2d');
-            const bufferLength = analyser.frequencyBinCount;
+            const bufferLength = musicAnalyser.frequencyBinCount;
             const dataArray = new Uint8Array(bufferLength);
+            
             function loop() {
                 requestAnimationFrame(loop);
-                analyser.getByteFrequencyData(dataArray);
+                musicAnalyser.getByteFrequencyData(dataArray);
+                
                 canvas.width = canvas.offsetWidth;
                 canvas.height = canvas.offsetHeight;
-                ctx.clearRect(0, 0, canvas.width, canvas.height);
-                const barWidth = (canvas.width / bufferLength) * 2.5;
+                
+                // Cool dark gradient background
+                const bgGradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+                bgGradient.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
+                bgGradient.addColorStop(1, 'rgba(6, 78, 59, 0.3)'); // Teal tint
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                const barWidth = (canvas.width / bufferLength) * 2.2;
+                const centerY = canvas.height / 2;
                 let x = 0;
-                for(let i=0; i<bufferLength; i++) {
-                    const h = (dataArray[i] / 255) * canvas.height;
-                    ctx.fillStyle = `rgb(${h+100}, 50, 255)`;
-                    ctx.fillRect(x, canvas.height - h, barWidth, h);
-                    x += barWidth + 1;
+                
+                for(let i = 0; i < bufferLength; i++) {
+                    const normalizedHeight = (dataArray[i] / 255);
+                    const barHeight = normalizedHeight * (canvas.height / 2) * 0.9;
+                    
+                    const gradient = ctx.createLinearGradient(0, centerY - barHeight, 0, centerY + barHeight);
+                    // Cyan to blue spectrum (cool colors)
+                    const hue = 180 + (i / bufferLength) * 60; // 180 (cyan) to 240 (blue)
+                    const brightness = 45 + (normalizedHeight * 55);
+                    const saturation = 75 + (normalizedHeight * 25);
+                    
+                    gradient.addColorStop(0, `hsla(${hue}, ${saturation}%, ${brightness + 25}%, 0.95)`);
+                    gradient.addColorStop(0.5, `hsla(${hue}, ${saturation + 10}%, ${brightness}%, 1)`);
+                    gradient.addColorStop(1, `hsla(${hue}, ${saturation}%, ${brightness + 25}%, 0.95)`);
+                    
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(x, centerY - barHeight, barWidth - 1, barHeight * 2);
+                    
+                    // Strong glow for high frequencies
+                    if (normalizedHeight > 0.4) {
+                        ctx.shadowBlur = 12 + (normalizedHeight * 18);
+                        ctx.shadowColor = `hsla(${hue}, ${saturation}%, ${brightness + 10}%, 0.9)`;
+                    } else {
+                        ctx.shadowBlur = 0;
+                    }
+                    
+                    x += barWidth;
                 }
+                ctx.shadowBlur = 0;
             }
             loop();
         }
+
+        function drawMicViz() {
+            const canvas = document.getElementById('micVizCanvas');
+            const ctx = canvas.getContext('2d');
+            const bufferLength = micAnalyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+            
+            function loop() {
+                requestAnimationFrame(loop);
+                micAnalyser.getByteFrequencyData(dataArray);
+                
+                canvas.width = canvas.offsetWidth;
+                canvas.height = canvas.offsetHeight;
+                
+                // Warm dark gradient background
+                const bgGradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+                bgGradient.addColorStop(0, 'rgba(15, 23, 42, 0.95)');
+                bgGradient.addColorStop(1, 'rgba(69, 26, 3, 0.3)'); // Brown/orange tint
+                ctx.fillStyle = bgGradient;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                const barWidth = (canvas.width / bufferLength) * 2.2;
+                const centerY = canvas.height / 2;
+                let x = 0;
+                
+                for(let i = 0; i < bufferLength; i++) {
+                    const normalizedHeight = (dataArray[i] / 255);
+                    const barHeight = normalizedHeight * (canvas.height / 2) * 0.9;
+                    
+                    const gradient = ctx.createLinearGradient(0, centerY - barHeight, 0, centerY + barHeight);
+                    // Red to orange to yellow spectrum (warm colors)
+                    const hue = (i / bufferLength) * 60; // 0 (red) to 60 (yellow)
+                    const brightness = 50 + (normalizedHeight * 50);
+                    const saturation = 80 + (normalizedHeight * 20);
+                    
+                    gradient.addColorStop(0, `hsla(${hue}, ${saturation}%, ${brightness + 25}%, 0.95)`);
+                    gradient.addColorStop(0.5, `hsla(${hue + 10}, ${saturation + 10}%, ${brightness}%, 1)`);
+                    gradient.addColorStop(1, `hsla(${hue}, ${saturation}%, ${brightness + 25}%, 0.95)`);
+                    
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(x, centerY - barHeight, barWidth - 1, barHeight * 2);
+                    
+                    // Intense glow for loud vocals
+                    if (normalizedHeight > 0.4) {
+                        ctx.shadowBlur = 15 + (normalizedHeight * 20);
+                        ctx.shadowColor = `hsla(${hue + 10}, ${saturation}%, ${brightness + 15}%, 0.9)`;
+                    } else {
+                        ctx.shadowBlur = 0;
+                    }
+                    
+                    x += barWidth;
+                }
+                ctx.shadowBlur = 0;
+            }
+            loop();
+        }
+
+        // --- TIME FORMATTING ---
+        function formatTime(seconds) {
+            const mins = Math.floor(seconds / 60);
+            const secs = Math.floor(seconds % 60);
+            return `${mins}:${secs.toString().padStart(2, '0')}`;
+        }
+
+        // --- PROGRESS BAR WITH SMOOTH DRAG SUPPORT ---
+        function updateProgressBar() {
+            if (audioPlayer.paused || isDragging) return;
+            const progress = (audioPlayer.currentTime / audioPlayer.duration) * 100;
+            progressBarFill.style.width = progress + '%';
+            currentTimeDisplay.innerText = formatTime(audioPlayer.currentTime);
+            requestAnimationFrame(updateProgressBar);
+        }
+
+        function seekToPosition(e) {
+            const rect = progressBarContainer.getBoundingClientRect();
+            const clickX = e.clientX - rect.left;
+            const percentage = Math.max(0, Math.min(1, clickX / rect.width));
+            const newTime = percentage * audioPlayer.duration;
+            audioPlayer.currentTime = newTime;
+            progressBarFill.style.width = (percentage * 100) + '%';
+            currentTimeDisplay.innerText = formatTime(newTime);
+        }
+
+        // Mouse events for dragging
+        progressBarContainer.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            progressBarFill.classList.add('seeking');
+            seekToPosition(e);
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (!isDragging) return;
+            seekToPosition(e);
+        });
+
+        document.addEventListener('mouseup', () => {
+            if (isDragging) {
+                isDragging = false;
+                progressBarFill.classList.remove('seeking');
+            }
+        });
+
+        // Touch events for mobile support
+        progressBarContainer.addEventListener('touchstart', (e) => {
+            isDragging = true;
+            progressBarFill.classList.add('seeking');
+            const touch = e.touches[0];
+            const rect = progressBarContainer.getBoundingClientRect();
+            const clickX = touch.clientX - rect.left;
+            const percentage = Math.max(0, Math.min(1, clickX / rect.width));
+            const newTime = percentage * audioPlayer.duration;
+            audioPlayer.currentTime = newTime;
+            progressBarFill.style.width = (percentage * 100) + '%';
+            currentTimeDisplay.innerText = formatTime(newTime);
+            e.preventDefault();
+        });
+
+        document.addEventListener('touchmove', (e) => {
+            if (!isDragging) return;
+            const touch = e.touches[0];
+            const rect = progressBarContainer.getBoundingClientRect();
+            const clickX = touch.clientX - rect.left;
+            const percentage = Math.max(0, Math.min(1, clickX / rect.width));
+            const newTime = percentage * audioPlayer.duration;
+            audioPlayer.currentTime = newTime;
+            progressBarFill.style.width = (percentage * 100) + '%';
+            currentTimeDisplay.innerText = formatTime(newTime);
+            e.preventDefault();
+        });
+
+        document.addEventListener('touchend', () => {
+            if (isDragging) {
+                isDragging = false;
+                progressBarFill.classList.remove('seeking');
+            }
+        });
+
+        // Update total time when metadata is loaded
+        audioPlayer.addEventListener('loadedmetadata', () => {
+            totalTimeDisplay.innerText = formatTime(audioPlayer.duration);
+            progressBarFill.style.width = '0%';
+            currentTimeDisplay.innerText = '0:00';
+        });
 
         // --- SETUP ---
         document.getElementById('songSelect').addEventListener('change', (e) => {
@@ -234,11 +535,15 @@
             audioPlayer.src = data.file;
             renderLyrics(data.map);
             document.getElementById('recordBtn').disabled = false;
+            progressSection.classList.remove('hidden');
+            progressBarFill.style.width = '0%';
+            currentTimeDisplay.innerText = '0:00';
             statusDiv.innerText = "READY";
         });
 
         function renderLyrics(map) {
-            lyricsContainer.innerHTML = '<div style="height: 45vh"></div>';
+            lyricsContainer.innerHTML = '<div style="height: 20vh"></div>';
+            lyricsContainer.innerHTML += '<div class="text-blue-400 text-sm mb-4 opacity-75">💡 Click any line to preview from that point</div>';
             map.forEach(line => {
                 const div = document.createElement('div');
                 div.className = "lyric-line text-2xl font-bold";
@@ -290,7 +595,12 @@
             });
             if(activeLine) activeLine.scrollIntoView({block: "center", behavior: "smooth"});
         }
-        audioPlayer.onplay = () => { initAudio(); updateHighlights(); };
+        
+        audioPlayer.onplay = () => { 
+            initAudio(); 
+            updateHighlights(); 
+            updateProgressBar();
+        };
 
         function runCountdown(callback) {
             let count = 3;
@@ -325,11 +635,20 @@
                     gain.gain.value = document.getElementById('monitorToggle').checked ? 1 : 0;
                     micSource.connect(gain).connect(audioContext.destination);
                     
+                    // MIC VISUALIZER
+                    if (!micAnalyser) {
+                        micAnalyser = audioContext.createAnalyser();
+                        micAnalyser.fftSize = 128;
+                        micAnalyser.smoothingTimeConstant = 0.85;
+                        drawMicViz();
+                    }
+                    micSource.connect(micAnalyser);
+                    
                     // RECORDING (FIXED)
                     mediaRecorder = new MediaRecorder(stream);
                     audioChunks = [];
                     mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-                    mediaRecorder.onstop = submitRecording; // Send on stop
+                    mediaRecorder.onstop = submitRecording;
                     mediaRecorder.start();
 
                     // START MUSIC
@@ -363,7 +682,6 @@
             audioPlayer.pause();
             clearTimeout(stopTimer);
             
-            // STOP RECORDING (Triggers onstop -> submitRecording)
             if (mediaRecorder && mediaRecorder.state === 'recording') {
                 mediaRecorder.stop();
             }
@@ -393,7 +711,7 @@
                 
                 overlay.classList.remove('hidden');
                 overlay.classList.add('flex');
-                newRecordMsg.classList.add('hidden'); // Reset logic for high score needed here if desired
+                newRecordMsg.classList.add('hidden');
                 
                 statusDiv.innerText = "DONE";
                 launchFireworks();
@@ -464,4 +782,3 @@
     </script>
 </body>
 </html>
-
