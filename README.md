@@ -1,5 +1,7 @@
 # Karaoke King 🎵
 
+> **Note:** [Gemini 3.5 Transcribe](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-transcribe) supersedes Chirp 3.
+
 Karaoke King - An advanced karaoke application with real-time transcription and scoring using Google Cloud's Chirp 3 speech recognition. Features professional-grade word-by-word lyric synchronization, fuzzy matching for accurate scoring, and a competitive leaderboard system. Built with Python Flask and modern web technologies.
 
 ## Features
